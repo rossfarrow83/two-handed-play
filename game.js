@@ -1,0 +1,823 @@
+(() => {
+'use strict';
+const D2R = Math.PI / 180, R2D = 180 / Math.PI;
+const $ = id => document.getElementById(id);
+const norm360 = a => ((a % 360) + 360) % 360;
+const norm180 = a => { a = norm360(a); return a > 180 ? a - 360 : a; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const MIN_DEPTH = 3;   // metres of charted depth needed to float
+
+// ---------- Course ----------
+// Each race carries its own course, weather grids and fleet. Marks are rounding points placed in open water, not
+// the official race marks. r = radius the router aims for, pr = radius the player must pass within (nm).
+// A "via" mark only shapes the route: it counts as passed once the boat is nearer the next mark than it is.
+// gw = wind and coarse current grid, gf = fine current grid, days = [wind, sea] forecast days, every = hours kept.
+// Weather set-ups live in wxconfig.js so the game and the weather server share one copy.
+// wind / sea = grid, forecast days, hours between kept steps. fine = extra tidal-stream grids, finest first.
+const WXC = window.WXCFG;
+const RACES = {
+  fastnet: { id: 'fastnet', title: 'Cowes → Fastnet Rock → Cherbourg.', start: { lat: 50.785, lon: -1.31 }, zoom: 10, sizes: [8, 2, 1], ocean: false, irc: true,
+    marks: [{ lat: 51.389, lon: -9.603, r: 1.5, pr: 2, name: 'Fastnet Rock' },
+      { lat: 49.82, lon: -6.50, r: 3, via: true, name: 'Bishop Rock' },     // south-west of the rock: Scillies left to port
+      { lat: 49.70, lon: -1.62, r: 0.6, pr: 1, name: 'Finish, Cherbourg' }],
+    bounds: [[49.3, -10], [51.9, -1]], wx: WXC.ch,
+    entries: [
+      { name: 'IMOCA 1', rig: 'imoca', div: 'double', skill: 0.97 }, { name: 'IMOCA 2', rig: 'imoca', div: 'double', skill: 0.95 },
+      { name: 'Class40 1', rig: 'class40', div: 'double', skill: 0.97 }, { name: 'Class40 2', rig: 'class40', div: 'double', skill: 0.95 },
+      { name: 'Crewed 1', rig: 'jpk1080', div: 'crewed', skill: 1.00 }, { name: 'Crewed 2', rig: 'sf3600', div: 'crewed', skill: 0.99 },
+      { name: 'Crewed 3', rig: 'jpk1010', div: 'crewed', skill: 0.99 }, { name: 'Crewed 4', rig: 'sf3200', div: 'crewed', skill: 0.98 },
+      { name: 'Duo 1', rig: 'sf3300', div: 'double', skill: 0.97 }, { name: 'Duo 2', rig: 'jpk1030', div: 'double', skill: 0.96 },
+      { name: 'Duo 3', rig: 'sf3600', div: 'double', skill: 0.95 }, { name: 'Duo 4', rig: 'figaro3', div: 'double', skill: 0.96 },
+      { name: 'Solo 1', rig: 'figaro3', div: 'solo', skill: 0.93 }, { name: 'Solo 2', rig: 'sf3300', div: 'solo', skill: 0.92 }] },
+  rhum: { id: 'rhum', title: 'Saint-Malo → round Guadeloupe → Pointe-à-Pitre, solo.', start: { lat: 48.75, lon: -2.05 }, zoom: 9, sizes: [1], ocean: true,
+    marks: [{ lat: 16.45, lon: -61.80, r: 3, pr: 4, name: "Tête à l'Anglais" },
+      { lat: 15.90, lon: -61.80, r: 3, pr: 4, name: 'Basse-Terre' },
+      { lat: 16.10, lon: -61.50, r: 1.2, pr: 2, name: 'Finish, Pointe-à-Pitre' }],
+    bounds: [[12, -64], [52, 0]], wx: WXC.oc,
+    entries: [
+      { name: 'Ultim 1', rig: 'ultim', div: 'solo', skill: 0.95 }, { name: 'Ultim 2', rig: 'ultim', div: 'solo', skill: 0.93 },
+      { name: 'Ocean Fifty 1', rig: 'of50', div: 'solo', skill: 0.95 }, { name: 'Ocean Fifty 2', rig: 'of50', div: 'solo', skill: 0.93 },
+      { name: 'IMOCA 1', rig: 'imoca', div: 'solo', skill: 0.95 }, { name: 'IMOCA 2', rig: 'imoca', div: 'solo', skill: 0.93 },
+      { name: 'IMOCA 3', rig: 'imoca', div: 'solo', skill: 0.91 }, { name: 'Class40 1', rig: 'class40', div: 'solo', skill: 0.95 },
+      { name: 'Class40 2', rig: 'class40', div: 'solo', skill: 0.93 }, { name: 'Class40 3', rig: 'class40', div: 'solo', skill: 0.92 },
+      { name: 'Open 1', rig: 'figaro3', div: 'solo', skill: 0.94 }, { name: 'Open 2', rig: 'sf3300', div: 'solo', skill: 0.93 },
+      { name: 'Open 3', rig: 'jpk1030', div: 'solo', skill: 0.93 }, { name: 'Open 4', rig: 'sf3600', div: 'solo', skill: 0.92 }] },
+  tjv: { id: 'tjv', title: 'Le Havre → Fort-de-France, two-handed.', start: { lat: 49.60, lon: -0.15 }, zoom: 9, sizes: [2], ocean: true,
+    marks: [{ lat: 14.55, lon: -61.15, r: 1.2, pr: 2, name: 'Finish, Fort-de-France' }],
+    bounds: [[12, -64], [52, 0]], wx: WXC.oc,
+    entries: [
+      { name: 'Ultim 1', rig: 'ultim', div: 'double', skill: 0.97 }, { name: 'Ultim 2', rig: 'ultim', div: 'double', skill: 0.95 },
+      { name: 'Ocean Fifty 1', rig: 'of50', div: 'double', skill: 0.97 }, { name: 'Ocean Fifty 2', rig: 'of50', div: 'double', skill: 0.95 },
+      { name: 'IMOCA 1', rig: 'imoca', div: 'double', skill: 0.97 }, { name: 'IMOCA 2', rig: 'imoca', div: 'double', skill: 0.95 },
+      { name: 'IMOCA 3', rig: 'imoca', div: 'double', skill: 0.93 }, { name: 'Class40 1', rig: 'class40', div: 'double', skill: 0.97 },
+      { name: 'Class40 2', rig: 'class40', div: 'double', skill: 0.95 }, { name: 'Class40 3', rig: 'class40', div: 'double', skill: 0.94 },
+      { name: 'Open 1', rig: 'figaro3', div: 'double', skill: 0.96 }, { name: 'Open 2', rig: 'sf3300', div: 'double', skill: 0.95 },
+      { name: 'Open 3', rig: 'jpk1030', div: 'double', skill: 0.95 }, { name: 'Open 4', rig: 'sf3600', div: 'double', skill: 0.94 }] },
+  training: { id: 'training', title: 'Training: Solent triangle, about 16 nm. Skills build four times faster here.', start: { lat: 50.785, lon: -1.31 }, zoom: 12, sizes: [8, 2, 1], ocean: false, irc: true, training: true,
+    marks: [{ lat: 50.757, lon: -1.40, r: 0.15, pr: 0.3, name: 'West mark' }, { lat: 50.775, lon: -1.20, r: 0.15, pr: 0.3, name: 'East mark' }, { lat: 50.785, lon: -1.31, r: 0.15, pr: 0.3, name: 'Finish' }],
+    bounds: [[50.70, -1.50], [50.84, -1.10]], wx: WXC.ch, entries: [] },
+  rbi: { id: 'rbi', title: 'Round Britain and Ireland from Cowes, all islands to starboard.', start: { lat: 50.785, lon: -1.31 }, zoom: 10, sizes: [8, 2], ocean: false, irc: true,
+    marks: [{ lat: 49.82, lon: -6.50, r: 3, via: true, name: 'Bishop Rock' },
+      { lat: 51.65, lon: -10.75, r: 3, via: true, name: 'South-west Ireland' },
+      { lat: 54.35, lon: -10.55, r: 3, pr: 8, name: 'West of Ireland' },
+      { lat: 57.80, lon: -8.85, r: 3, pr: 10, name: 'St Kilda' },
+      { lat: 60.95, lon: -0.90, r: 2, pr: 5, name: 'Muckle Flugga' },
+      { lat: 53.00, lon: 1.95, r: 3, via: true, name: 'Off Norfolk' },
+      { lat: 51.05, lon: 1.45, r: 2, via: true, name: 'Dover Strait' },
+      { lat: 50.785, lon: -1.28, r: 0.6, pr: 1, name: 'Finish, Cowes' }],
+    bounds: [[48.5, -12], [61.5, 3]], wx: WXC.uk,
+    entries: [
+      { name: 'IMOCA 1', rig: 'imoca', div: 'double', skill: 0.96 }, { name: 'Class40 1', rig: 'class40', div: 'double', skill: 0.97 },
+      { name: 'Class40 2', rig: 'class40', div: 'double', skill: 0.95 }, { name: 'Crewed 1', rig: 'jpk1080', div: 'crewed', skill: 1.00 },
+      { name: 'Crewed 2', rig: 'sf3600', div: 'crewed', skill: 0.99 }, { name: 'Crewed 3', rig: 'jpk1010', div: 'crewed', skill: 0.99 },
+      { name: 'Crewed 4', rig: 'sf3200', div: 'crewed', skill: 0.98 }, { name: 'Duo 1', rig: 'sf3300', div: 'double', skill: 0.97 },
+      { name: 'Duo 2', rig: 'jpk1030', div: 'double', skill: 0.96 }, { name: 'Duo 3', rig: 'sf3600', div: 'double', skill: 0.95 },
+      { name: 'Duo 4', rig: 'figaro3', div: 'double', skill: 0.96 }] }
+};
+let race = RACES.fastnet;
+
+// ---------- Geometry (great circle) ----------
+function distNm(a, b) {
+  const p1 = a.lat * D2R, p2 = b.lat * D2R, s1 = Math.sin((p2 - p1) / 2), s2 = Math.sin((b.lon - a.lon) * D2R / 2);
+  return 2 * Math.asin(Math.min(1, Math.sqrt(s1 * s1 + Math.cos(p1) * Math.cos(p2) * s2 * s2))) * R2D * 60;
+}
+function bearing(a, b) {
+  const p1 = a.lat * D2R, p2 = b.lat * D2R, dl = (b.lon - a.lon) * D2R;
+  return norm360(Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)) * R2D);
+}
+
+// ---------- Depth: EMODnet (about 400 m cells) where it covers, NOAA ETOPO1 (about 3 nm cells) beyond ----------
+const unb64 = g => { const s = atob(g.b64), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; };
+const DG = window.DEPTH, DB = unb64(DG), AG = window.DEPTH_ATL || null, AB = AG ? unb64(AG) : null, UG = window.DEPTH_UK || null, UB = UG ? unb64(UG) : null;
+const inUK = (lat, lon) => !!UG && lon >= UG.w && lon < UG.w + UG.nx * UG.dx && lat <= UG.n && lat > UG.n - UG.ny * UG.dy;
+const inChart = (lat, lon) => lon >= DG.w && lon < DG.w + DG.nx * DG.dx && lat <= DG.n && lat > DG.n - DG.ny * DG.dy;
+function depthAt(lat, lon) {   // metres; 0 = land or drying; -1 = off the chart
+  if (inChart(lat, lon)) return DB[Math.floor((DG.n - lat) / DG.dy) * DG.nx + Math.floor((lon - DG.w) / DG.dx)];
+  if (inUK(lat, lon)) return UB[Math.floor((UG.n - lat) / UG.dy) * UG.nx + Math.floor((lon - UG.w) / UG.dx)];
+  if (!AB) return -1;
+  const i = Math.floor((lon - AG.w) / AG.dx), j = Math.floor((AG.n - lat) / AG.dy);
+  if (i < 0 || j < 0 || i >= AG.nx || j >= AG.ny) return -1;
+  return AB[j * AG.nx + i];
+}
+const shallow = (lat, lon) => depthAt(lat, lon) < MIN_DEPTH;
+function segClear(a, b) {
+  const gap = (inChart(a.lat, a.lon) || inChart(b.lat, b.lon)) ? 0.2 : (inUK(a.lat, a.lon) || inUK(b.lat, b.lon)) ? 0.5 : 1.5;
+  const n = Math.max(1, Math.ceil(distNm(a, b) / gap));
+  for (let k = 1; k <= n; k++) if (shallow(a.lat + (b.lat - a.lat) * k / n, a.lon + (b.lon - a.lon) * k / n)) return false;
+  return true;
+}
+
+// ---------- Fleet ----------
+// Length, beam, draft, displacement and sail areas come from polars.js where a design has public certificates.
+// Everything else here (freeboard, mast height, hull shape factors) is approximate, from memory. up/down scale one shared base polar; tcc values are placeholders.
+// None of this is builder, class or rating-office data.
+const FLEET = {
+  sf3200: { name: 'Sun Fast 3200', loa: 10.1, beam: 3.48, fb: 1.05, mast: 13.6, boom: 4.3, sprit: 1.3, mastAt: 0.40, maxAt: 0.62, bowPow: 0.62, transom: 0.93, hullDraft: 0.35, foils: 0, maxHeel: 26, hull: 0xf4f4f0, deck: 0xd9dcd6, sail: 0xe9e9e4, kite: 0x1565c0, up: 0.96, down: 0.93, tcc: 1.000 },
+  sf3300: { name: 'Sun Fast 3300', loa: 10.0, beam: 3.40, fb: 1.05, mast: 14.0, boom: 4.4, sprit: 1.6, mastAt: 0.42, maxAt: 0.60, bowPow: 0.50, transom: 0.96, hullDraft: 0.30, foils: 0, maxHeel: 24, hull: 0xf4f4f0, deck: 0xcfd3d6, sail: 0x2b2d30, kite: 0xe53935, up: 1.00, down: 1.00, tcc: 1.025 },
+  sf3600: { name: 'Sun Fast 3600', loa: 10.8, beam: 3.55, fb: 1.10, mast: 15.2, boom: 4.8, sprit: 1.5, mastAt: 0.41, maxAt: 0.62, bowPow: 0.60, transom: 0.94, hullDraft: 0.36, foils: 0, maxHeel: 25, hull: 0xf4f4f0, deck: 0xd9dcd6, sail: 0x2b2d30, kite: 0xfb8c00, up: 1.04, down: 1.02, tcc: 1.040 },
+  jpk1010: { name: 'JPK 1010', loa: 10.0, beam: 3.39, fb: 1.02, mast: 13.8, boom: 4.4, sprit: 1.2, mastAt: 0.40, maxAt: 0.60, bowPow: 0.66, transom: 0.90, hullDraft: 0.36, foils: 0, maxHeel: 26, hull: 0xffffff, deck: 0xe2e2dc, sail: 0xe9e9e4, kite: 0x2e7d32, up: 0.97, down: 0.93, tcc: 1.000 },
+  jpk1030: { name: 'JPK 1030', loa: 10.3, beam: 3.24, fb: 1.02, mast: 14.6, boom: 4.5, sprit: 1.6, mastAt: 0.42, maxAt: 0.60, bowPow: 0.54, transom: 0.95, hullDraft: 0.30, foils: 0, maxHeel: 24, hull: 0xffffff, deck: 0xd5d8da, sail: 0x2b2d30, kite: 0x00897b, up: 1.00, down: 0.98, tcc: 1.030 },
+  jpk1080: { name: 'JPK 1080', loa: 10.8, beam: 3.65, fb: 1.08, mast: 15.0, boom: 4.8, sprit: 1.4, mastAt: 0.41, maxAt: 0.61, bowPow: 0.62, transom: 0.92, hullDraft: 0.36, foils: 0, maxHeel: 25, hull: 0xffffff, deck: 0xe2e2dc, sail: 0xe9e9e4, kite: 0x6a1b9a, up: 1.04, down: 1.00, tcc: 1.045 },
+  figaro3: { name: 'Figaro Bénéteau 3', loa: 9.75, beam: 3.47, fb: 0.98, mast: 14.3, boom: 4.6, sprit: 1.8, mastAt: 0.44, maxAt: 0.60, bowPow: 0.56, transom: 0.96, hullDraft: 0.28, foils: 1.1, maxHeel: 22, hull: 0xf0f3f5, deck: 0xc9ced2, sail: 0x2b2d30, kite: 0xfdd835, up: 1.03, down: 1.10, tcc: 1.085 },
+  imoca: { name: 'IMOCA 60 (foiling)', loa: 18.28, beam: 5.7, fb: 1.35, mast: 27.5, boom: 8.2, sprit: 2.4, mastAt: 0.52, maxAt: 0.62, bowPow: 0.50, transom: 0.97, hullDraft: 0.35, foils: 2.4, maxHeel: 18, hull: 0x15202b, deck: 0x9aa3ab, sail: 0x1b1d20, kite: 0xff5722, up: 1.55, down: 2.00, tcc: 1.650, cls: 'imoca' },
+  class40: { name: 'Class40', loa: 12.19, beam: 4.5, fb: 1.15, mast: 19.0, boom: 5.8, sprit: 2.0, mastAt: 0.46, maxAt: 0.64, bowPow: 0.40, transom: 0.97, hullDraft: 0.30, foils: 0, maxHeel: 22, hull: 0xf5f5f5, deck: 0xcfd3d6, sail: 0x2b2d30, kite: 0x00acc1, up: 1.20, down: 1.40, tcc: 1.300, cls: 'class40' },
+  // Multihulls are AI-only for now: no 3D model, and their speeds are placeholders scaled from the illustrative table.
+  of50: { name: 'Ocean Fifty trimaran', up: 1.85, down: 2.30, tcc: 1, cls: 'of50', ai: true },
+  ultim: { name: 'Ultim trimaran', up: 2.60, down: 3.20, tcc: 1, cls: 'ultim', ai: true }
+};
+let rig = FLEET.sf3300;
+function boatK(twa, r) { r = r || rig; const a = Math.abs(twa), f = clamp((a - 70) / 50, 0, 1); return r.up + (r.down - r.up) * f; }
+
+// ---------- Campaign: crew skills and boat set-up, saved in this browser ----------
+// Every number here is a first guess for the prototype, not measured data or an IRC rule.
+const MODS = {
+  sails: { name: 'New racing sails', note: '+1.5% speed at every angle', tcc: 0 },
+  ballast: { name: 'Water ballast', note: '+2.5% upwind and reaching above 12 kt', tcc: 0.012 },
+  kite: { name: 'Bigger masthead kite', note: '+3% deeper than 110°', tcc: 0.010 },
+  light: { name: 'Stripped interior', note: '+1.5% under 10 kt', tcc: 0.005 },
+  nocode0: { name: 'Leave the Code 0 ashore', note: 'no Code 0 on board, lower rating', tcc: -0.006 },
+  pilot: { name: 'Race autopilot', note: 'autopilot steers at 98.5% instead of 97%', tcc: 0 }
+};
+const SKILLS = { helm: 'Helming', man: 'Manoeuvres', stam: 'Stamina' };
+const newCamp = () => ({ skills: { helm: 40, man: 40, stam: 40 }, mods: {}, hours: 0, sessions: 0 });
+let camp = newCamp();
+try { const c = JSON.parse(localStorage.getItem('th_campaign_v1') || 'null'); if (c && c.skills) camp = Object.assign(newCamp(), c); } catch (e) {}
+const saveCamp = () => { try { localStorage.setItem('th_campaign_v1', JSON.stringify(camp)); } catch (e) {} };
+const sk = k => camp.skills[k] / 100;
+function gain(k, pts) { const v = camp.skills[k]; camp.skills[k] = Math.min(100, v + pts * (1 - v / 100) * (race.training ? 4 : 1)); }   // slower as you improve
+function modK(tws, twa) {
+  const a = Math.abs(twa), m = camp.mods; let k = 1;
+  if (m.sails) k *= 1.015; if (m.ballast && tws > 12 && a < 110) k *= 1.025; if (m.kite && a >= 110) k *= 1.03; if (m.light && tws < 10) k *= 1.015;
+  return k;
+}
+const modTcc = () => Object.keys(MODS).reduce((t, k) => t + (camp.mods[k] ? MODS[k].tcc : 0), 0);
+
+// ---------- Polar (illustrative, not builder data) ----------
+const P_TWS = [0, 4, 6, 8, 10, 12, 14, 16, 20, 25, 30, 40];
+const P_TWA = [0, 30, 40, 52, 60, 75, 90, 110, 120, 135, 150, 165, 180];
+const P = [
+  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [0, 1.4, 2.6, 3.3, 3.6, 3.9, 4.0, 4.0, 3.8, 3.3, 2.7, 2.3, 2.1],
+  [0, 2.1, 3.9, 5.0, 5.4, 5.8, 6.0, 6.0, 5.8, 5.1, 4.2, 3.6, 3.2],
+  [0, 2.6, 4.9, 5.9, 6.2, 6.6, 6.8, 6.9, 6.8, 6.2, 5.3, 4.6, 4.2],
+  [0, 3.0, 5.6, 6.4, 6.7, 7.1, 7.4, 7.6, 7.5, 7.0, 6.2, 5.5, 5.0],
+  [0, 3.2, 5.9, 6.7, 7.0, 7.4, 7.8, 8.1, 8.1, 7.8, 7.0, 6.3, 5.8],
+  [0, 3.3, 6.1, 6.8, 7.1, 7.6, 8.1, 8.6, 8.8, 8.7, 7.9, 7.1, 6.5],
+  [0, 3.4, 6.2, 6.9, 7.2, 7.7, 8.3, 9.0, 9.4, 9.6, 8.8, 7.8, 7.2],
+  [0, 3.4, 6.3, 7.0, 7.4, 8.0, 8.8, 10.0, 10.8, 11.5, 10.8, 9.4, 8.6],
+  [0, 3.3, 6.2, 7.0, 7.5, 8.2, 9.2, 10.8, 12.0, 13.5, 13.0, 11.5, 10.2],
+  [0, 3.1, 6.0, 6.9, 7.4, 8.2, 9.3, 11.2, 12.8, 14.5, 14.5, 13.0, 11.5],
+  [0, 2.5, 5.2, 6.2, 6.8, 7.6, 8.8, 10.5, 12.0, 13.5, 13.5, 12.5, 11.0]
+];
+function idx(arr, v) {
+  v = clamp(v, arr[0], arr[arr.length - 1]);
+  let i = 0; while (i < arr.length - 2 && arr[i + 1] < v) i++;
+  return [i, (v - arr[i]) / (arr[i + 1] - arr[i])];
+}
+function interp2(TW, TA, T, tws, twa) {
+  const [i, fi] = idx(TW, tws), [j, fj] = idx(TA, Math.abs(twa));
+  const a = T[i][j] + (T[i][j + 1] - T[i][j]) * fj, b = T[i + 1][j] + (T[i + 1][j + 1] - T[i + 1][j]) * fj;
+  return a + (b - a) * fi;
+}
+// Designs with public ORC certificates use their own measured-boat table; the rest scale the illustrative one.
+const PL = window.POLARS || null;
+if (PL) for (const k in FLEET) if (PL.boats[k]) {
+  const d = PL.boats[k], sp = d.spec;
+  FLEET[k].pol = d.v; FLEET[k].poln = d.n;
+  if (sp) { FLEET[k].spec = sp; if (sp.loa) FLEET[k].loa = sp.loa; if (sp.beam) FLEET[k].beam = sp.beam; }      // measured length and beam also shape the 3D hull
+}
+function polar(tws, twa, r) {     // no boat given = the player's own, with its modifications
+  const k = r ? 1 : modK(tws, twa); r = r || rig;
+  if (r.pol) return interp2(PL.tws, PL.twa, r.pol, tws, twa) * k;
+  return interp2(P_TWS, P_TWA, P, tws, twa) * boatK(twa, r) * k;
+}
+function pw(pts, x) {
+  if (x <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) if (x <= pts[i][0]) {
+    const f = (x - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]);
+    return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f;
+  }
+  return pts[pts.length - 1][1];
+}
+const SAILS = {
+  jib: { name: 'Jib', eff: (a, s) => pw([[0, 1], [65, 1], [110, .82], [180, .72]], a) },
+  c0: { name: 'Code 0', eff: (a, s) => pw([[0, .5], [45, .6], [58, .92], [68, 1], [105, 1], [125, .9], [180, .75]], a) * pw([[16, 1], [24, .8]], s) },
+  a2: { name: 'A2 kite', eff: (a, s) => pw([[0, .3], [80, .4], [95, .8], [112, 1], [180, 1]], a) * pw([[24, 1], [32, .8]], s) }
+};
+function bestSail(tws, twa, noC0) {
+  let best = 'jib', be = 0;
+  for (const k in SAILS) { if (noC0 && k === 'c0') continue; const e = SAILS[k].eff(Math.abs(twa), tws); if (e > be + 1e-6) { be = e; best = k; } }
+  return best;
+}
+const bestSpeed = (tws, twa, r) => polar(tws, twa, r) * SAILS[bestSail(tws, twa, !r && camp.mods.nocode0)].eff(Math.abs(twa), tws);
+
+// ---------- Weather ----------
+const WX = { live: false, t0: 0, wind: null, sea: null, fine: [] };
+function gridPts(g) { const p = []; for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) p.push([g.s + j * g.dy, g.w + i * g.dx]); return p; }
+const pause = ms => new Promise(r => setTimeout(r, ms));
+const wxProg = { done: 0, total: 0 };
+async function fetchPts(base, pts, vars, days, extra) {
+  const out = [];
+  for (let k = 0; k < pts.length; k += 100) {
+    const c = pts.slice(k, k + 100);
+    const url = `${base}?latitude=${c.map(p => p[0]).join(',')}&longitude=${c.map(p => p[1]).join(',')}&hourly=${vars}&forecast_days=${days}&timezone=GMT${extra || ''}`;
+    let r;
+    for (let tries = 0; ; tries++) {      // the free feed is rate-limited: wait a minute and carry on
+      r = await fetch(url);
+      if (r.status !== 429 || tries >= 3) break;
+      for (let w = 60; w > 0; w -= 5) { say(`Weather feed is rate-limited. Resuming in ${w} s (${wxProg.done} of ${wxProg.total} points loaded)…`); await pause(5000); }
+    }
+    if (!r.ok) throw new Error('weather feed ' + r.status);
+    const j = await r.json();
+    out.push(...(Array.isArray(j) ? j : [j]));
+    wxProg.done += c.length; say(`Loading weather: ${wxProg.done} of ${wxProg.total} points…`);
+  }
+  return out;
+}
+function toUV(locs, spdKey, dirKey, scale, from, dec) {
+  const nh = locs[0].hourly.time.length, U = [], V = [], rd = v => Math.round(v * dec) / dec;
+  for (let h = 0; h < nh; h++) {
+    const u = [], v = [];
+    for (const l of locs) {
+      const s = l.hourly[spdKey][h], d = l.hourly[dirKey][h];
+      if (s == null || d == null) { const i = u.length, hold = from && h > 0; u.push(hold ? U[h - 1][i] : 0); v.push(hold ? V[h - 1][i] : 0); continue; }   // wind gaps hold the last value
+      const k = (from ? -1 : 1) * s * scale;
+      u.push(rd(k * Math.sin(d * D2R))); v.push(rd(k * Math.cos(d * D2R)));
+    }
+    U.push(u); V.push(v);
+  }
+  return { U, V };
+}
+async function loadWeather() {
+  const R = race, W = R.wx, key = 'th_wx_v4_' + W.id, thin = (A, n) => n > 1 ? A.filter((_, i) => i % n === 0) : A;
+  WX.live = false;
+  try { for (const k of Object.keys(localStorage)) if (/^th_wx_v[123]/.test(k)) localStorage.removeItem(k); } catch (e) {}
+  // Our own weather server, when the game is served by it: one cached forecast for everyone, no wait and no rate limit.
+  try {
+    const r = await fetch('wx/' + W.id + '.json');
+    if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
+      const c = await r.json();
+      if (race.wx !== W) return 'stale';
+      if (c && c.wx && c.wx.wind) { Object.assign(WX, c.wx, { live: true, from: 'server' }); return 'server'; }
+    }
+  } catch (e) {}
+  try {
+    const c = JSON.parse(localStorage.getItem(key) || 'null');
+    if (c && Date.now() - c.fetched < 3 * 3600e3) { Object.assign(WX, c.wx, { live: true, from: 'browser cache' }); return 'cached'; }
+  } catch (e) {}
+  const n = g => g.nx * g.ny, CUR = 'ocean_current_velocity,ocean_current_direction';
+  wxProg.done = 0; wxProg.total = n(W.wind.g) + n(W.sea.g) + W.fine.reduce((a, f) => a + n(f.g), 0);
+  const wl = await fetchPts('https://api.open-meteo.com/v1/forecast', gridPts(W.wind.g), 'wind_speed_10m,wind_direction_10m', W.wind.days, '&wind_speed_unit=kn');
+  const cl = await fetchPts('https://marine-api.open-meteo.com/v1/marine', gridPts(W.sea.g), CUR + ',wave_height', W.sea.days);
+  const fls = []; for (const f of W.fine) fls.push(await fetchPts('https://marine-api.open-meteo.com/v1/marine', gridPts(f.g), CUR, f.days));
+  if (race.wx !== W) return 'stale';
+  // Grid points on land have no current. Give each the nearest sea point's, so a coastline does not water down the stream beside it.
+  const fillLand = (g, locs) => {
+    const ok = locs.map(l => l.hourly.ocean_current_velocity.some(v => v != null));
+    locs.forEach((l, i) => {
+      if (ok[i]) return;
+      let b = -1, bd = 1e9; const x = i % g.nx, y = Math.floor(i / g.nx);
+      for (let k = 0; k < locs.length; k++) if (ok[k]) { const d = (k % g.nx - x) ** 2 + (Math.floor(k / g.nx) - y) ** 2; if (d < bd) { bd = d; b = k; } }
+      if (b >= 0 && bd <= 4) { l.hourly.ocean_current_velocity = locs[b].hourly.ocean_current_velocity; l.hourly.ocean_current_direction = locs[b].hourly.ocean_current_direction; }
+    });
+  };
+  fillLand(W.sea.g, cl); W.fine.forEach((f, i) => fillLand(f.g, fls[i]));
+  const mk = (cfg, l, a, b, sc, from, dec) => { const o = toUV(l, a, b, sc, from, dec); return { g: cfg.g, dt: cfg.every, U: thin(o.U, cfg.every), V: thin(o.V, cfg.every) }; };
+  const wx = { t0: Date.parse(wl[0].hourly.time[0] + ':00Z') };
+  wx.wind = mk(W.wind, wl, 'wind_speed_10m', 'wind_direction_10m', 1, true, 10);
+  wx.sea = mk(W.sea, cl, 'ocean_current_velocity', 'ocean_current_direction', 1 / 1.852, false, 10);
+  wx.sea.H = thin(cl[0].hourly.time.map((_, h) => cl.map(l => l.hourly.wave_height[h] == null ? 0 : Math.round(l.hourly.wave_height[h] * 10) / 10)), W.sea.every);
+  wx.fine = W.fine.map((f, i) => mk(f, fls[i], 'ocean_current_velocity', 'ocean_current_direction', 1 / 1.852, false, 10));
+  Object.assign(WX, wx, { live: true, from: 'feed' });
+  const blob = JSON.stringify({ fetched: Date.now(), wx });
+  try { localStorage.setItem(key, blob); } catch (e) {     // browser storage full: drop the other races' weather and try once more
+    try { for (const k of Object.keys(localStorage)) if (/^th_wx_/.test(k)) localStorage.removeItem(k); localStorage.setItem(key, blob); } catch (e2) {}
+  }
+  return 'live';
+}
+function sample(F, A, lat, lon, t) {
+  const g = F.g, fh = clamp((t - WX.t0) / 3600e3 / F.dt, 0, A.length - 1.001);
+  const h = Math.floor(fh), ft = fh - h;
+  const x = clamp((lon - g.w) / g.dx, 0, g.nx - 1.001), y = clamp((lat - g.s) / g.dy, 0, g.ny - 1.001);
+  const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, k = j * g.nx + i;
+  const f = a => (a[k] * (1 - fx) + a[k + 1] * fx) * (1 - fy) + (a[k + g.nx] * (1 - fx) + a[k + g.nx + 1] * fx) * fy;
+  return f(A[h]) * (1 - ft) + f(A[h + 1]) * ft;
+}
+const inGrid = (g, lat, lon) => lon >= g.w && lon <= g.w + (g.nx - 1) * g.dx && lat >= g.s && lat <= g.s + (g.ny - 1) * g.dy;
+const ended = (F, t) => (t - WX.t0) / 3600e3 / F.dt > F.U.length - 1;      // past the end of this forecast
+function windAt(lat, lon, t) {
+  if (!WX.live) { // made-up fallback: south-westerly, slowly veering
+    const d = (225 + 30 * Math.sin(t / 3600e3 / 18)) * D2R, s = 15 + 4 * Math.sin(t / 3600e3 / 7 + lon);
+    return { u: -s * Math.sin(d), v: -s * Math.cos(d) };
+  }
+  return { u: sample(WX.wind, WX.wind.U, lat, lon, t), v: sample(WX.wind, WX.wind.V, lat, lon, t) };
+}
+// Tide turns every six hours, so a current is never held past its forecast: finest grid that still has data, else none.
+function currentAt(lat, lon, t) {
+  if (!WX.live) return { u: 0, v: 0 };
+  for (const F of WX.fine) if (inGrid(F.g, lat, lon) && !ended(F, t)) return { u: sample(F, F.U, lat, lon, t), v: sample(F, F.V, lat, lon, t) };
+  if (ended(WX.sea, t)) return { u: 0, v: 0 };
+  return { u: sample(WX.sea, WX.sea.U, lat, lon, t), v: sample(WX.sea, WX.sea.V, lat, lon, t) };
+}
+function waveAt(lat, lon, t) { return WX.live ? sample(WX.sea, WX.sea.H, lat, lon, t) : 0; }
+
+// ---------- Weather router (isochrones) ----------
+// Sails best sail at every angle, uses forecast wind and tide, keeps to water deeper than MIN_DEPTH.
+// Ignores the time lost in tacks, gybes and sail changes.
+const tick = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+async function routeLeg(o, t0, tgt, R, alive, rg) {
+  let front = [{ lat: o.lat, lon: o.lon, t: t0, par: null }], t = t0;
+  const span = distNm(o, tgt);
+  for (let it = 0; it < 900; it++) {
+    let dmin = 1e9; for (const p of front) dmin = Math.min(dmin, distNm(p, tgt));
+    const dtH = (it < 12 || dmin < 20) ? 0.25 : (race.ocean && it > 40 && dmin > 300) ? 3 : 0.75;
+    const sect = new Map(), close = new Map(); let arr = null;
+    for (const p of front) {
+      const w = windAt(p.lat, p.lon, t), c = currentAt(p.lat, p.lon, t);
+      const au = w.u - c.u, av = w.v - c.v, tws = Math.hypot(au, av), twd = norm360(Math.atan2(-au, -av) * R2D);
+      const bt = bearing(p, tgt), cl = Math.cos(p.lat * D2R);
+      const tx = (tgt.lon - p.lon) * 60 * cl, ty = (tgt.lat - p.lat) * 60;
+      for (let k = -22; k <= 22; k++) {
+        const h = bt + k * 6, twa = norm180(twd - h);
+        if (Math.abs(twa) < 32) continue;
+        const bsp = bestSpeed(tws, twa, rg);
+        const sx = (bsp * Math.sin(h * D2R) + c.u) * dtH, sy = (bsp * Math.cos(h * D2R) + c.v) * dtH;
+        const l2 = sx * sx + sy * sy; if (l2 < 1e-6) continue;
+        const f = clamp((tx * sx + ty * sy) / l2, 0, 1);
+        if (Math.hypot(tx - f * sx, ty - f * sy) < R) {
+          const q = { lat: p.lat + f * sy / 60, lon: p.lon + f * sx / (60 * cl), t: t + f * dtH * 3600e3, par: p };
+          if ((!arr || q.t < arr.t) && segClear(p, q)) arr = q;
+          continue;
+        }
+        const q = { lat: p.lat + sy / 60, lon: p.lon + sx / (60 * cl), par: p };
+        if (shallow(q.lat, q.lon)) continue;
+        const d0 = distNm(o, q), dT = distNm(q, tgt);
+        if (dT > span * 1.4 + 40) continue;
+        const key = Math.floor(bearing(o, q) * 2), cur = sect.get(key);
+        let ok = -1;
+        if (!cur || d0 > cur.d) { ok = segClear(p, q) ? 1 : 0; if (ok) { q.d = d0; sect.set(key, q); } }
+        // Near the mark also keep the closest point on each bearing from it, or a long leg can sail past without arriving.
+        if (dT < 120 && ok !== 0) {
+          const k2 = Math.floor(bearing(tgt, q) / 4), c2 = close.get(k2);
+          if ((!c2 || dT < c2.dT) && (ok === 1 || segClear(p, q))) { q.dT = dT; close.set(k2, q); }
+        }
+      }
+    }
+    if (arr) { const path = []; for (let q = arr; q; q = q.par) path.push({ lat: q.lat, lon: q.lon, t: q.t }); return path.reverse(); }
+    t += dtH * 3600e3; front = [...new Set([...sect.values(), ...close.values()])]; front.forEach(p => p.t = t);
+    if (!front.length) return null;
+    if (it % 3 === 0) { await tick(); if (!alive()) return null; }
+  }
+  return null;
+}
+async function routeVia(from, t0, legs, alive, say, rg) {
+  let pts = [{ lat: from.lat, lon: from.lon, t: t0, k: 0 }], t = t0, o = from;
+  for (let i = 0; i < legs.length; i++) {
+    say && say(`Computing best route: leg ${i + 1} of ${legs.length}…`);
+    const leg = await routeLeg(o, t, legs[i], legs[i].r, alive, rg);
+    if (!leg) return null;
+    pts = pts.concat(leg.slice(1).map(q => Object.assign(q, { k: i }))); o = leg[leg.length - 1]; t = o.t;
+  }
+  return { pts, eta: t };
+}
+const legsFrom = b => race.marks.slice(b.leg);
+function dtfOf(b) {   // distance to the finish through the marks still to round
+  const M = race.marks; let d = distNm(b, M[b.leg]);
+  for (let i = b.leg; i < M.length - 1; i++) d += distNm(M[i], M[i + 1]);
+  return d;
+}
+function along(route, t) {
+  const p = route.pts;
+  if (t >= route.eta) { const a = p[p.length - 2], b = p[p.length - 1]; return { lat: b.lat, lon: b.lon, hdg: bearing(a, b), done: true }; }
+  let i = 0; while (i < p.length - 2 && p[i + 1].t < t) i++;
+  const a = p[i], b = p[i + 1], f = clamp((t - a.t) / Math.max(1, b.t - a.t), 0, 1);
+  return { lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f, hdg: bearing(a, b), done: false };
+}
+
+// ---------- Crew ----------
+// Energy 0-100 per person. On watch drains it (faster hand steering and in rough weather), rest restores it.
+// Tired crew sail slower, take longer over manoeuvres and can botch them. At zero a person is out until back to 30.
+const CREW_NAMES = ['Skipper', 'Co-skipper'];
+let crew = [];
+const watch = { mode: 'A', rotate: 3, lastSwap: 0, helm: 'hand', size: 2 };
+const crewed = () => watch.size === 8;
+function newCrew() { return (crewed() ? ['Port watch (4)', 'Starboard watch (4)'] : CREW_NAMES.slice(0, watch.size)).map(n => ({ name: n, energy: 90, up: true, forced: false })); }
+function applyWatch() {
+  crew.forEach((c, i) => c.up = !c.forced && (watch.mode === 'both' || watch.mode === (i ? 'B' : 'A')));
+  document.querySelectorAll('#watchbtns button').forEach(x => x.classList.toggle('on', x.dataset.w === watch.mode));
+}
+function setWatch(m) { watch.mode = m; watch.lastSwap = sim.t; applyWatch(); }
+function crewState() {
+  const up = crew.filter(c => c.up);
+  if (!up.length) return { f: 0.92, n: 0, e: 0 };                      // nobody on deck: autopilot alone
+  const e = up.reduce((a, c) => a + c.energy, 0) / up.length;
+  let f = watch.helm === 'hand' ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2) f += 0.02; if (crewed()) f += 0.03;      // weight on the rail, constant trimming
+  f *= e > 60 ? 1 : e > 20 ? 0.90 + 0.10 * (e - 20) / 40 : 0.80 + 0.10 * e / 20;
+  return { f, n: up.length, e };
+}
+function crewCost(pts) { crew.forEach(c => { if (c.up) c.energy = Math.max(0, c.energy - pts); }); }
+function crewStep(dt) {
+  const h = dt / 3600, wave = waveAt(player.lat, player.lon, sim.t);
+  const rough = 1 + wave / 6 + Math.max(0, player.tws - 20) / 25, rest = 9 * (wave > 2.5 ? 0.7 : 1);
+  if (watch.rotate && watch.size >= 2 && (watch.mode === 'A' || watch.mode === 'B') && sim.t - watch.lastSwap > watch.rotate * 3600e3) {
+    const next = watch.mode === 'A' ? 1 : 0;
+    if (!crew[next].forced) { setWatch(next ? 'B' : 'A'); say(`Watch change: ${crew[next].name} on deck.`); }
+  }
+  // Solo: with a rotation set, the skipper naps below for a third of each watch length, on autopilot.
+  if (watch.rotate && watch.size === 1 && !crew[0].forced) {
+    if (watch.mode === 'A' && sim.t - watch.lastSwap > watch.rotate * 3600e3) { setWatch('none'); say('Skipper below for a nap. Autopilot steering.'); }
+    else if (watch.mode === 'none' && sim.t - watch.lastSwap > watch.rotate * 1200e3 * (crew[0].energy < 40 ? 2 : 1)) { setWatch('A'); say('Skipper back on deck.'); }      // sleeps twice as long when run down
+  }
+  camp.hours += h; if (crew.some(c => c.up)) gain('stam', 0.1 * h);
+  let helm = -1; if (watch.helm === 'hand') crew.forEach((c, i) => { if (c.up && (helm < 0 || c.energy > crew[helm].energy)) helm = i; });
+  if (helm >= 0) gain('helm', 0.25 * h);
+  crew.forEach((c, i) => {
+    if (c.forced) { c.energy += rest * h; if (c.energy >= 30) { c.forced = false; applyWatch(); say(`${c.name} is back on their feet.`); } return; }
+    if (c.up) {
+      c.energy -= (i === helm ? 6 : 2.5) * rough * h * (crewed() ? 0.5 : 1) * (1.2 - 0.4 * sk('stam'));
+      if (c.energy <= 0) { c.energy = 0; c.forced = true; c.up = false; say(`${c.name} is exhausted and out cold. The boat is short-handed until they recover.`); }
+    } else c.energy = Math.min(100, c.energy + rest * h);
+  });
+}
+function buildCrewBox() {
+  $('crewbox').innerHTML = crew.map((c, i) => `<div class="crew"><div><b>${c.name}</b> <span id="cs${i}"></span></div><div class="bar"><i id="cb${i}"></i></div></div>`).join('');
+  document.querySelectorAll('#watchbtns button').forEach(x => {
+    const w = x.dataset.w; x.style.display = (watch.size === 1 && (w === 'B' || w === 'both')) ? 'none' : '';
+    x.textContent = watch.size === 1 ? (w === 'A' ? 'On watch' : 'Below, on autopilot') : crewed() ? { A: 'Port watch on', B: 'Starboard watch on', both: 'All hands', none: 'All below' }[w] : { A: 'Skipper on watch', B: 'Co-skipper on watch', both: 'Both on deck', none: 'Both below' }[w];
+  });
+  $('rotrow').firstElementChild.textContent = watch.size === 1 ? 'Nap for a third of every' : 'Swap watches every';
+}
+
+// ---------- Fleet and divisions ----------
+// AI boats sail the best route for their own design, slowed by a skill factor that stands in for crew limits.
+const CLS = {
+  ultim: { name: 'Ultim', col: '#5f3dc4', el: true }, of50: { name: 'Ocean Fifty', col: '#0c8599', el: true },
+  imoca: { name: 'IMOCA', col: '#e03131', el: true }, class40: { name: 'Class40', col: '#e8590c', el: true },
+  crewed: { name: 'IRC fully crewed', col: '#1971c2' }, double: { name: 'IRC two-handed', col: '#2f9e44' }, solo: { name: 'IRC solo', col: '#9c36b5' },
+  open: { name: 'Open monohull (not a real class in this race)', col: '#2f9e44' }
+};
+// One-design and box classes race on elapsed time within the class; IRC and the open class race on corrected time.
+const clsOf = (r, div) => r.cls || (race.irc ? div : 'open');
+let fleet = [];
+const myDiv = () => watch.size === 8 ? 'crewed' : watch.size === 2 ? 'double' : 'solo';
+const COURSE_NM = () => dtfOf({ lat: race.start.lat, lon: race.start.lon, leg: 0 });
+async function buildFleet(my) {
+  fleet = []; const cache = {};
+  for (const en of race.entries) {
+    if (!(en.rig in cache)) { cache[en.rig] = await routeVia(race.start, sim.start, legsFrom({ leg: 0 }), () => my === token, null, FLEET[en.rig]); if (my !== token) return; }
+    const rt = cache[en.rig]; if (!rt) continue;
+    const cum = [0]; for (let i = 1; i < rt.pts.length; i++) cum.push(cum[i - 1] + distNm(rt.pts[i - 1], rt.pts[i]));
+    fleet.push(Object.assign({ route: rt, cum, r: FLEET[en.rig], cls: clsOf(FLEET[en.rig], en.div) }, en));
+  }
+}
+function fleetState(f) {
+  const t = sim.start + (sim.t - sim.start) * f.skill, g = along(f.route, t), p = f.route.pts, total = f.cum[f.cum.length - 1];
+  let i = 0; while (i < p.length - 2 && p[i + 1].t < t) i++;
+  const fr = clamp((t - p[i].t) / Math.max(1, p[i + 1].t - p[i].t), 0, 1), done = f.cum[i] + (f.cum[i + 1] - f.cum[i]) * fr;
+  const el = (f.route.eta - sim.start) / f.skill;
+  return { lat: g.lat, lon: g.lon, hdg: g.hdg, finished: g.done, dtf: g.done ? 0 : total - done, elapsed: el, corrected: el * f.r.tcc };
+}
+function standings() {
+  const b = player, tcc = parseFloat($('tcc').value) || 1, total = COURSE_NM();
+  const dtf = b.done ? 0 : dtfOf(b);
+  const el = (b.done ? b.finishT : sim.t) - sim.start, prog = clamp(1 - dtf / total, 0, 1);
+  const mc = clsOf(rig, myDiv()), proj = b.done ? el : prog > 0.05 ? el / prog : null;
+  const rows = [{ name: 'You', boat: rig.name, cls: mc, dtf, time: proj == null ? null : CLS[mc].el ? proj : proj * tcc, me: true }];
+  for (const f of fleet) { const s = fleetState(f); rows.push({ name: f.name, boat: f.r.name, cls: f.cls, dtf: s.dtf, time: CLS[f.cls].el ? s.elapsed : s.corrected }); }
+  const big = x => x == null ? 1e18 : x, order = Object.keys(CLS), rank = c => c === mc ? -1 : order.indexOf(c);
+  const irc = rows.filter(r => !CLS[r.cls].el).sort((x, y) => big(x.time) - big(y.time));
+  rows.sort((x, y) => rank(x.cls) - rank(y.cls) || big(x.time) - big(y.time));
+  let last = null, pos = 0, html = '<tr><th>#</th><th>Boat</th><th>To go</th><th>Time</th></tr>';
+  for (const r of rows) {
+    if (r.cls !== last) { last = r.cls; pos = 0; html += `<tr><td colspan="4" style="color:${CLS[r.cls].col};font-weight:700;padding-top:7px">${CLS[r.cls].name} · ${CLS[r.cls].el ? 'elapsed' : 'corrected'}</td></tr>`; }
+    pos++;
+    const ov = race.irc && !CLS[r.cls].el ? ` <i>(${irc.indexOf(r) + 1})</i>` : '';
+    html += `<tr class="${r.me ? 'me' : ''}"><td>${pos}${ov}</td><td>${r.name}<br><span>${r.boat}</span></td><td>${r.dtf.toFixed(0)}</td><td>${r.time == null ? '–' : hms(r.time)}</td></tr>`;
+  }
+  $('standings').innerHTML = html;
+}
+
+// ---------- Boat ----------
+let player, sim, ghostRoute = null, myRoute = null, token = 0, skill0 = Object.assign({}, camp.skills);
+function newBoat() {
+  return { lat: race.start.lat, lon: race.start.lon, hdg: 250, mode: 'hdg', twaLock: 45, sail: 'jib', sailSel: 'auto', lastSign: 0,
+    penUntil: 0, penFactor: 1, bsp: 0, sog: 0, cog: 0, twa: 0, tws: 0, twd: 0, cur: 0, set: 0, log: 0, track: [], lastTrack: 0,
+    aground: false, leg: 0, done: false, finishT: 0, nTack: 0, nGybe: 0, nSail: 0, polSum: 0, polT: 0 };
+}
+const say = s => $('status').textContent = s;
+async function reset() {
+  const my = ++token, now = Date.now();
+  sim = { t: now, start: now, speed: 0 };
+  player = newBoat(); ghostRoute = null; myRoute = null; fleet = [];
+  skill0 = Object.assign({}, camp.skills); buildPrep();
+  crew = newCrew(); watch.mode = 'A'; watch.lastSwap = now; buildCrewBox(); applyWatch();
+  $('result').style.display = 'none'; setSpeed(0); setMode('hdg');
+  $('i-course').textContent = race.title;
+  const sp = rig.spec, kite = sp && (sp.asym || sp.sym);
+  $('i-pol').textContent = rig.pol ? `Polar and dimensions: median of ${rig.poln} public ORC certificates for this design.` + (sp ? ` Length ${sp.loa} m, beam ${sp.beam} m, draft ${sp.draft} m, ${Math.round(sp.dspl).toLocaleString('en-GB')} kg sailing. Main ${sp.main} m², jib ${sp.jib} m²${kite ? ', largest kite ' + kite + ' m²' : ''}.` : '') : 'Polar and dimensions: illustrative placeholders, no public measured data for this design.';
+  const r = await routeVia(race.start, now, legsFrom(player), () => my === token, say);
+  if (my !== token) return;
+  ghostRoute = r;
+  if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
+  const held = r && r.eta - now > race.wx.wind.days * 86400e3;
+  say((WX.live ? 'Live forecast: wind, waves and current. ' : 'No live weather: made-up south-westerly, no tide. ') +
+    (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
+    (held ? ` The wind forecast ends after ${race.wx.wind.days} days; the rest uses the last forecast, held.` : ''));
+  sim.start = sim.t = watch.lastSwap = Date.now(); if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
+  setSpeed(race.training ? 60 : 600); buildFleet(my);
+}
+async function routeMe() {
+  const my = token, b = player, wasSpeed = sim.speed; setSpeed(0);
+  const r = await routeVia(b, sim.t, legsFrom(b), () => my === token, say);
+  if (my !== token) return;
+  if (r) r.leg0 = b.leg;
+  myRoute = r;
+  say(r ? `Your best route from here: ${hms(r.eta - sim.t)} to the finish. Orange dashed line.` : 'No route found from here.');
+  setSpeed(wasSpeed || 600);
+}
+// Follow-route steering: aim at the next point of the orange route (or the grey one if none), never closer than 40° to the wind.
+function routeHdg(b, r, twd, tws, c) {
+  const p = r.pts; if (b.rt !== r) { b.rt = r; b.ri = 1; }
+  const cl = Math.cos(b.lat * D2R), open = i => p[i].k + (r.leg0 || 0) <= b.leg;     // only points of the leg being sailed
+  while (b.ri < p.length - 1 && open(b.ri + 1)) {
+    const a = p[b.ri - 1], c = p[b.ri], lx = (c.lon - a.lon) * cl, ly = c.lat - a.lat, bx = (b.lon - c.lon) * cl, by = b.lat - c.lat, d = distNm(b, c);
+    if (d < 0.15 || (bx * lx + by * ly > 0 && d < Math.max(2, 1.5 * distNm(a, c)))) b.ri++; else break;      // reached it, or sailed just past it
+  }
+  const held = b.ri < p.length - 1 && !open(b.ri + 1) && distNm(b, p[b.ri]) < 0.3;      // at the end of a leg but the mark is not rounded yet
+  let h = bearing(b, held ? race.marks[b.leg] : p[b.ri]); const twa = norm180(twd - h);
+  const sg = b.lastSign || (twa >= 0 ? 1 : -1);
+  if (Math.abs(twa) < 38) h = norm360(twd - sg * 40);            // beat on the present tack until the point can be laid
+  else if (Math.abs(twa) > 168) h = norm360(twd - sg * 168);     // never dead downwind: stay on the present gybe
+  // Shoal on the track over the ground (heading plus tide): take the nearest sailable heading with clear water, and hold it a few minutes.
+  const clear = x => {
+    const v = Math.max(2, bestSpeed(tws, norm180(twd - x))), gx = v * Math.sin(x * D2R) + c.u, gy = v * Math.cos(x * D2R) + c.v, g = Math.hypot(gx, gy) || 1;
+    for (const d of [0.05, 0.15, 0.4, 0.8]) if (shallow(b.lat + d / 60 * gy / g, b.lon + d / 60 * gx / g / cl)) return false;
+    return true;
+  };
+  if (sim.t < b.avT && clear(b.avH)) return b.avH;
+  if (!clear(h)) for (const off of [20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180]) {
+    const x = norm360(h + off); if (Math.abs(norm180(twd - x)) >= 38 && clear(x)) { h = x; b.avH = x; b.avT = sim.t + 240e3; break; }
+  }
+  return h;
+}
+// Automatic sail choice only changes when the better sail is worth at least 5%, so the crew is not worn out by marginal changes.
+function autoSail(b, tws, twa, noC0) {
+  const best = bestSail(tws, twa, noC0), a = Math.abs(twa);
+  if (best === b.sail || (noC0 && b.sail === 'c0')) return best;
+  return SAILS[best].eff(a, tws) > SAILS[b.sail].eff(a, tws) * 1.05 ? best : b.sail;
+}
+function physics(b, dt) {
+  const w = windAt(b.lat, b.lon, sim.t), c = currentAt(b.lat, b.lon, sim.t);
+  const au = w.u - c.u, av = w.v - c.v;               // wind over the water
+  const tws = Math.hypot(au, av), twd = norm360(Math.atan2(-au, -av) * R2D);
+  if (b.mode === 'twa') b.hdg = norm360(twd - b.twaLock);
+  if (b.mode === 'route') { const r = myRoute || ghostRoute; if (r) b.hdg = routeHdg(b, r, twd, tws, c); }
+  const twa = norm180(twd - b.hdg);
+  const cs = crewState(), slow = cs.e < 60 ? 1 + (60 - cs.e) / 60 : 1;
+  const noC0 = !!camp.mods.nocode0, manF = 1.25 - 0.5 * sk('man');
+  const want = cs.n === 0 ? b.sail : (b.sailSel === 'auto' || (noC0 && b.sailSel === 'c0') ? autoSail(b, tws, twa, noC0) : b.sailSel);   // no sail changes with nobody on deck
+  if (want !== b.sail) {
+    let secs = 240 * (cs.n === 2 ? 1 : 1.6) * slow * (crewed() ? 0.6 : 1) * manF;
+    if (b.log > 0) { b.nSail++; gain('man', 0.8); }
+    if (cs.e < 25 && Math.random() < 0.4 - 0.3 * sk('man')) { secs *= 2; say('Tired hands: the sail change went wrong and took twice as long.'); }
+    b.sail = want; b.penUntil = sim.t + secs * 1000; b.penFactor = 0.7; crewCost(1.5);
+  }
+  const sign = Math.sign(twa);
+  if (b.lastSign && sign && sign !== b.lastSign) {
+    const tack = Math.abs(twa) < 90, secs = (tack ? 60 : 45) * (cs.n === 2 ? 1 : 1.3) * slow * (crewed() ? 0.7 : 1) * manF;
+    tack ? b.nTack++ : b.nGybe++; gain('man', 0.4);
+    b.penUntil = Math.max(b.penUntil, sim.t + secs * 1000); b.penFactor = Math.min(b.penFactor, tack ? 0.5 : 0.6); crewCost(0.5);
+  }
+  if (sign) b.lastSign = sign;
+  if (sim.t >= b.penUntil) b.penFactor = 1;
+  let bsp = polar(tws, twa) * SAILS[b.sail].eff(Math.abs(twa), tws) * b.penFactor * cs.f;
+  const tgtSpd = bestSpeed(tws, twa); if (tgtSpd > 0.5) { b.polSum += Math.min(1.1, bsp / tgtSpd) * dt; b.polT += dt; }
+  const gu = bsp * Math.sin(b.hdg * D2R) + c.u, gv = bsp * Math.cos(b.hdg * D2R) + c.v;
+  const nlat = b.lat + gv * dt / 3600 / 60, nlon = b.lon + gu * dt / 3600 / (60 * Math.cos(b.lat * D2R));
+  if (shallow(nlat, nlon)) { b.aground = true; bsp = 0; b.sog = 0; }
+  else {
+    b.aground = false; b.lat = nlat; b.lon = nlon;
+    b.sog = Math.hypot(gu, gv); b.cog = norm360(Math.atan2(gu, gv) * R2D); b.log += b.sog * dt / 3600;
+  }
+  Object.assign(b, { bsp, twa, tws, twd, cur: Math.hypot(c.u, c.v), set: norm360(Math.atan2(c.u, c.v) * R2D) });
+  if (sim.t - b.lastTrack > 300e3) { b.track.push([b.lat, b.lon]); b.lastTrack = sim.t; }
+}
+function stepAll(dt) {
+  sim.t += dt * 1000;
+  if (player.done) return;
+  crewStep(dt); physics(player, dt);
+  const M = race.marks, m = M[player.leg], d = distNm(player, m);
+  if (player.leg === M.length - 1) { if (d < m.pr) { player.done = true; player.finishT = sim.t; finish(); } }
+  else if (m.via ? (d < m.r || distNm(player, M[player.leg + 1]) < distNm(m, M[player.leg + 1])) : d < m.pr) player.leg++;
+}
+const hms = ms => { const s = Math.max(0, Math.floor(ms / 1000)), d = Math.floor(s / 86400); return (d ? d + 'd ' : '') + String(Math.floor(s % 86400 / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+function finish() {
+  const el = player.finishT - sim.start, tcc = parseFloat($('tcc').value) || 1;
+  const g = ghostRoute ? `Best route on the start forecast: <b>${hms(ghostRoute.eta - sim.start)}</b>. You were ${el > ghostRoute.eta - sim.start ? hms(el - (ghostRoute.eta - sim.start)) + ' slower' : hms((ghostRoute.eta - sim.start) - el) + ' faster'}.` : '';
+  $('resulttext').innerHTML = `Elapsed <b>${hms(el)}</b><br>Corrected (TCC ${tcc.toFixed(3)}) <b>${hms(el * tcc)}</b><br>Distance sailed ${player.log.toFixed(0)} nm<br>Crew energy at the finish: ${crew.map(c => c.name + ' ' + c.energy.toFixed(0) + '%').join(', ')}<br>Manoeuvres: ${player.nTack} tacks, ${player.nGybe} gybes, ${player.nSail} sail changes. Sailed at ${(player.polT ? player.polSum / player.polT * 100 : 0).toFixed(0)}% of the boat's best speed on average.<br>Skills: ${Object.keys(SKILLS).map(k => `${SKILLS[k]} ${skill0[k].toFixed(0)} → <b>${camp.skills[k].toFixed(0)}</b>`).join(', ')}<br><br>${g}`;
+  camp.sessions++; saveCamp(); buildPrep();
+  $('result').style.display = 'flex'; setSpeed(0);
+}
+
+// ---------- Chart ----------
+const map = L.map('map', { keyboard: false, zoomSnap: 0.5, attributionControl: true }).setView([50.6, -1.6], 10);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '© OpenStreetMap' }).addTo(map);
+const lyDepth = L.tileLayer.wms('https://ows.emodnet-bathymetry.eu/wms', { layers: 'emodnet:contours', format: 'image/png', transparent: true, opacity: 0.9, attribution: 'Depth: EMODnet Bathymetry' }).addTo(map);
+const lyMarks = L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', { maxZoom: 17, attribution: 'Sea marks: OpenSeaMap' }).addTo(map);
+const cv = $('overlay'), ctx = cv.getContext('2d');
+const view = { follow: true };
+const layers = { wind: true, tide: true, route: true };
+let CW = 0, CH = 0;
+function resize() { const d = window.devicePixelRatio || 1; CW = cv.clientWidth; CH = cv.clientHeight; cv.width = CW * d; cv.height = CH * d; ctx.setTransform(d, 0, 0, d, 0, 0); }
+const px = (lat, lon) => { const p = map.latLngToContainerPoint([lat, lon]); return [p.x, p.y]; };
+const unpx = (x, y) => { const l = map.containerPointToLatLng([x, y]); return { lat: l.lat, lon: l.lng }; };
+function windCol(k) { return k < 6 ? '#5f8fb0' : k < 12 ? '#1f9d55' : k < 18 ? '#c9a400' : k < 25 ? '#e67700' : '#d7263d'; }
+function arrow(x, y, ang, len, col, wid) {
+  const dx = Math.sin(ang) * len, dy = -Math.cos(ang) * len, hx = x + dx / 2, hy = y + dy / 2, a = Math.atan2(dy, dx);
+  const path = () => {
+    ctx.beginPath(); ctx.moveTo(x - dx / 2, y - dy / 2); ctx.lineTo(hx, hy);
+    ctx.moveTo(hx, hy); ctx.lineTo(hx - 6 * Math.cos(a - .5), hy - 6 * Math.sin(a - .5));
+    ctx.moveTo(hx, hy); ctx.lineTo(hx - 6 * Math.cos(a + .5), hy - 6 * Math.sin(a + .5));
+  };
+  ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = wid + 2.5; path(); ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineWidth = wid; path(); ctx.stroke();
+}
+function label(t, x, y, col) { ctx.font = 'bold 11px sans-serif'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y); }
+function boatShape(lat, lon, hdg, col) {
+  const [x, y] = px(lat, lon);
+  ctx.save(); ctx.translate(x, y); ctx.rotate(hdg * D2R);
+  ctx.fillStyle = col; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(6, 8); ctx.lineTo(-6, 8); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+function routeLine(r, col, dash, t0) {
+  ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
+  r.pts.forEach((p, i) => { const [x, y] = px(p.lat, p.lon); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.stroke(); ctx.setLineDash([]);
+  const st = r.eta - t0 > 6 * 86400e3 ? 24 : 12;
+  for (let h = st; t0 + h * 3600e3 < r.eta; h += st) {
+    const q = along(r, t0 + h * 3600e3), [x, y] = px(q.lat, q.lon);
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); label(st === 24 ? 'day ' + h / 24 : '+' + h + 'h', x + 6, y - 5, col);
+  }
+}
+function mark(m, text, rNm) {
+  const [x, y] = px(m.lat, m.lon), [, y2] = px(m.lat + rNm / 60, m.lon);
+  ctx.strokeStyle = '#c2185b'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, Math.max(5, y - y2), 0, 7); ctx.stroke();
+  label(text, x + 9, y - 8, '#c2185b');
+}
+function draw() {
+  if (view.follow) { const [x, y] = px(player.lat, player.lon); if (Math.hypot(x - CW / 2, y - CH / 2) > 3) map.setView([player.lat, player.lon], map.getZoom(), { animate: false }); }
+  ctx.clearRect(0, 0, CW, CH);
+  if (layers.tide && WX.live) for (let y = 24; y < CH; y += 46) for (let x = 24; x < CW; x += 46) {
+    const p = unpx(x, y), c = currentAt(p.lat, p.lon, sim.t), s = Math.hypot(c.u, c.v);
+    if (s > 0.15 && depthAt(p.lat, p.lon) > 0) arrow(x, y, Math.atan2(c.u, c.v), clamp(s * 10, 6, 36), '#0077b6', 1.6);
+  }
+  if (layers.wind) for (let y = 50; y < CH; y += 72) for (let x = 50; x < CW; x += 72) {
+    const p = unpx(x, y), w = windAt(p.lat, p.lon, sim.t), s = Math.hypot(w.u, w.v);
+    arrow(x, y, Math.atan2(w.u, w.v), 22, windCol(s), 2.2); label(s.toFixed(0), x + 9, y + 13, windCol(s));
+  }
+  if (layers.route && ghostRoute) routeLine(ghostRoute, '#555', [], sim.start);
+  if (layers.route && myRoute) routeLine(myRoute, '#e8590c', [7, 5], myRoute.pts[0].t);
+  mark(race.start, 'Start', 0.3); race.marks.forEach(m => mark(m, m.name, m.pr || m.r));
+  if (player.track.length) {
+    ctx.strokeStyle = '#e8590c'; ctx.lineWidth = 2.5; ctx.beginPath();
+    player.track.forEach((p, i) => { const [x, y] = px(p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    const [x, y] = px(player.lat, player.lon); ctx.lineTo(x, y); ctx.stroke();
+  }
+  for (const f of fleet) { const s = fleetState(f); boatShape(s.lat, s.lon, s.hdg, CLS[f.cls].col); const [x, y] = px(s.lat, s.lon); label(f.name, x + 9, y + 4, CLS[f.cls].col); }
+  if (ghostRoute) { const g = along(ghostRoute, sim.t); boatShape(g.lat, g.lon, g.hdg, '#8a8f94'); }
+  const [bx, by] = px(player.lat, player.lon);
+  ctx.strokeStyle = 'rgba(232,89,12,.7)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(bx, by);
+  ctx.lineTo(bx + Math.sin(player.hdg * D2R) * 80, by - Math.cos(player.hdg * D2R) * 80); ctx.stroke();
+  boatShape(player.lat, player.lon, player.hdg, '#ff922b');
+}
+
+// ---------- Panel ----------
+const deg = v => String(Math.round(norm360(v)) % 360).padStart(3, '0') + '°';
+function hud() {
+  const b = player, tgt = race.marks[b.leg], brg = bearing(b, tgt);
+  $('i-bsp').textContent = b.bsp.toFixed(1); $('i-sog').textContent = b.sog.toFixed(1); $('i-cog').textContent = deg(b.cog);
+  $('i-hdg').textContent = deg(b.hdg);
+  $('i-twa').textContent = Math.abs(b.twa).toFixed(0) + '°' + (b.twa >= 0 ? ' S' : ' P');
+  $('i-tws').textContent = b.tws.toFixed(1); $('i-twd').textContent = deg(b.twd);
+  $('i-cur').textContent = b.cur.toFixed(1); $('i-set').textContent = b.cur > 0.05 ? deg(b.set) : '–';
+  $('i-dtw').textContent = distNm(b, tgt).toFixed(1); $('i-btw').textContent = deg(brg);
+  $('i-vmc').textContent = (b.sog * Math.cos((b.cog - brg) * D2R)).toFixed(1);
+  const el = (b.done ? b.finishT : sim.t) - sim.start, tcc = parseFloat($('tcc').value) || 1;
+  $('i-el').textContent = hms(el); $('i-ct').textContent = hms(el * tcc);
+  $('i-wav').textContent = waveAt(b.lat, b.lon, sim.t).toFixed(1);
+  const d = depthAt(b.lat, b.lon); $('i-dep').textContent = d < 0 ? '–' : d >= 255 ? '255+' : d;
+  $('i-dep').style.color = d >= 0 && d < 10 ? '#ff6b6b' : '';
+  $('i-best').textContent = ghostRoute ? hms(ghostRoute.eta - sim.start) : '–';
+  $('i-eta').textContent = myRoute ? hms(Math.max(0, myRoute.eta - sim.t)) : '–';
+  $('i-leg').textContent = `Mark ${b.leg + 1} of ${race.marks.length}: ${tgt.name} (${tgt.via ? 'leave to port' : 'pass within ' + tgt.pr + ' nm'}). Sailed ${b.log.toFixed(0)} nm, ${b.done ? 0 : dtfOf(b).toFixed(0)} nm to the finish.`;
+  $('i-sail').textContent = `Flying: ${SAILS[b.sail].name}` + (sim.t < b.penUntil ? ' (manoeuvre in progress, boat slowed)' : '') + `. Best for this angle: ${SAILS[bestSail(b.tws, b.twa, camp.mods.nocode0)].name}.`;
+  if (!(hud.n = (hud.n || 0) + 1) || hud.n % 20 === 1) standings();
+  if (hud.n % 600 === 0) saveCamp();
+  const cs = crewState();
+  crew.forEach((c, i) => {
+    $('cs' + i).textContent = (c.forced ? 'out cold' : c.up ? 'on watch' : 'resting') + ' · ' + c.energy.toFixed(0) + '%';
+    const bar = $('cb' + i); bar.style.width = c.energy + '%'; bar.style.background = c.energy > 60 ? '#51cf66' : c.energy > 25 ? '#fcc419' : '#ff6b6b';
+  });
+  $('i-crew').textContent = `Boat is sailing at ${(cs.f * 100).toFixed(0)}% of its polar` + (cs.n === 0 ? ': nobody on deck, autopilot only, no sail changes.' : cs.n === 2 ? ', both on deck.' : watch.helm === 'hand' ? ', one hand steering.' : ', one on watch with the autopilot.');
+  $('clock').textContent = new Date(sim.t).toUTCString().slice(5, 22) + ' UTC';
+  const m = $('msg'); m.style.display = b.aground ? 'block' : 'none';
+  if (b.aground) m.textContent = depthAt(b.lat, b.lon) < 0 ? 'Edge of the chart. Turn back.' : 'Aground: under 3 m ahead. Steer for deeper water.';
+}
+const setTcc = () => $('tcc').value = (rig.tcc + modTcc()).toFixed(3);
+function buildPrep() {
+  $('prep').innerHTML = Object.keys(SKILLS).map(k => `<div class="crew"><div><b>${SKILLS[k]}</b> <span>${camp.skills[k].toFixed(0)} / 100</span></div><div class="bar"><i style="width:${camp.skills[k]}%;background:#4dabf7"></i></div></div>`).join('') +
+    `<div class="sub">${camp.hours.toFixed(0)} hours at sea, ${camp.sessions} races and sessions finished.</div>` +
+    Object.keys(MODS).map(k => `<label class="mod"><input type="checkbox" data-mod="${k}"${camp.mods[k] ? ' checked' : ''}> <b>${MODS[k].name}</b> <span>${MODS[k].note}${MODS[k].tcc ? ', TCC ' + (MODS[k].tcc > 0 ? '+' : '') + MODS[k].tcc.toFixed(3) : ''}</span></label>`).join('');
+  $('prep').querySelectorAll('input').forEach(x => x.onchange = () => { camp.mods[x.dataset.mod] = x.checked; saveCamp(); setTcc(); reset(); });
+  document.querySelectorAll('#sails button').forEach(x => { if (x.dataset.sail === 'c0') x.style.display = camp.mods.nocode0 ? 'none' : ''; });
+}
+function setSpeed(s) { sim.speed = s; document.querySelectorAll('#speeds button').forEach(x => x.classList.toggle('on', +x.dataset.s === s)); }
+function setMode(m) {
+  player.mode = m; if (m === 'twa' && player.tws > 0) player.twaLock = clamp(player.twa, -179, 179);
+  $('m-hdg').classList.toggle('on', m === 'hdg'); $('m-twa').classList.toggle('on', m === 'twa'); $('m-route').classList.toggle('on', m === 'route');
+}
+function turn(d) { if (player.mode === 'route') setMode('hdg'); if (player.mode === 'twa') player.twaLock = clamp(norm180(player.twaLock - d), -179, 179); else player.hdg = norm360(player.hdg + d); }
+function tack() { if (player.mode === 'route') setMode('hdg'); if (player.mode === 'twa') player.twaLock = -player.twaLock; else player.hdg = norm360(2 * player.twd - player.hdg); }
+function setFollow(f) { view.follow = f; $('follow').classList.toggle('on', f); }
+
+document.querySelectorAll('#speeds button').forEach(x => x.onclick = () => setSpeed(+x.dataset.s));
+document.querySelectorAll('[data-d]').forEach(x => x.onclick = () => turn(+x.dataset.d));
+document.querySelectorAll('#sails button').forEach(x => x.onclick = () => { player.sailSel = x.dataset.sail; document.querySelectorAll('#sails button').forEach(y => y.classList.toggle('on', y === x)); });
+$('m-hdg').onclick = () => setMode('hdg'); $('m-twa').onclick = () => setMode('twa'); $('m-route').onclick = () => setMode('route'); $('tack').onclick = tack;
+for (const k of ['wind', 'tide', 'route']) $('l-' + k).onclick = e => { layers[k] = !layers[k]; e.target.classList.toggle('on', layers[k]); };
+$('l-depth').onclick = e => { const on = !map.hasLayer(lyDepth); on ? lyDepth.addTo(map) : map.removeLayer(lyDepth); e.target.classList.toggle('on', on); };
+$('l-marks').onclick = e => { const on = !map.hasLayer(lyMarks); on ? lyMarks.addTo(map) : map.removeLayer(lyMarks); e.target.classList.toggle('on', on); };
+document.querySelectorAll('#watchbtns button').forEach(x => x.onclick = () => setWatch(x.dataset.w));
+document.querySelectorAll('#helm button').forEach(x => x.onclick = () => { watch.helm = x.dataset.h; document.querySelectorAll('#helm button').forEach(y => y.classList.toggle('on', y === x)); });
+document.querySelectorAll('#size button').forEach(x => x.onclick = () => { watch.size = +x.dataset.n; document.querySelectorAll('#size button').forEach(y => y.classList.toggle('on', y === x)); reset(); });
+$('rot').onchange = e => watch.rotate = +e.target.value;
+$('boat').innerHTML = Object.keys(FLEET).filter(k => !FLEET[k].ai).map(k => `<option value="${k}"${FLEET[k] === rig ? ' selected' : ''}>${FLEET[k].name}</option>`).join('');
+$('boat').onchange = e => { rig = FLEET[e.target.value]; setTcc(); if (window.Deck) Deck.setBoat(rig); reset(); };
+let viewMode = 'chart';
+function setView(v) {
+  viewMode = v; $('deck').style.display = v === 'chart' ? 'none' : 'block'; $('legend').style.display = v === 'chart' ? '' : 'none';
+  document.querySelectorAll('#views button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
+  if (v !== 'chart' && window.Deck) { if (!Deck.ready) { Deck.setBoat(rig); Deck.init($('deck')); } Deck.setMode(v); Deck.resize(); }
+}
+document.querySelectorAll('#views button[data-v]').forEach(x => x.onclick = () => setView(x.dataset.v));
+$('snd').onclick = e => { if (!window.Deck) return; const on = Deck.sound(!e.target.classList.contains('on')); e.target.classList.toggle('on', on); };
+window.addEventListener('resize', () => window.Deck && Deck.resize());
+$('prepreset').onclick = () => { camp = newCamp(); saveCamp(); setTcc(); reset(); };
+$('restart').onclick = reset; $('again').onclick = reset; $('routeme').onclick = routeMe;
+$('follow').onclick = () => setFollow(!view.follow);
+$('whole').onclick = () => { setFollow(false); map.fitBounds(race.bounds); };
+function applySizes() {
+  if (!race.sizes.includes(watch.size)) watch.size = race.sizes[0];
+  document.querySelectorAll('#size button').forEach(x => { x.style.display = race.sizes.includes(+x.dataset.n) ? '' : 'none'; x.classList.toggle('on', +x.dataset.n === watch.size); });
+}
+async function setRace(id) {
+  if (!RACES[id]) return;
+  race = RACES[id]; token++; $('race').value = id; setSpeed(0); applySizes();
+  fleet = []; ghostRoute = null; myRoute = null; player = newBoat(); crew = newCrew(); buildCrewBox(); applyWatch();
+  map.setView([race.start.lat, race.start.lon], race.zoom, { animate: false }); setFollow(true);
+  say('Loading weather…');
+  const R = race;
+  try { await loadWeather(); } catch (err) { WX.live = false; console.warn(err); }
+  if (race === R) reset();
+}
+$('race').onchange = e => setRace(e.target.value);
+map.on('dragstart', () => setFollow(false));
+map.on('click', e => { setMode('hdg'); player.hdg = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
+map.on('resize', resize);
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowLeft') turn(e.shiftKey ? -10 : -1); else if (e.key === 'ArrowRight') turn(e.shiftKey ? 10 : 1);
+  else if (e.key === 't' || e.key === 'T') tack(); else if (e.key === ' ') { setSpeed(sim.speed ? 0 : 600); e.preventDefault(); }
+});
+window.addEventListener('resize', resize);
+
+// ---------- Loop ----------
+let last = performance.now();
+function frame(now) {
+  const real = Math.min(0.5, (now - last) / 1000); last = now;
+  let simDt = real * sim.speed;
+  const cap = sim.speed > 1800 ? 120 : 20;
+  while (simDt > 0) { const d = Math.min(cap, simDt); stepAll(d); simDt -= d; }
+  draw(); hud();
+  if (viewMode !== 'chart' && window.Deck && Deck.ready) {
+    const b = player, hr = (new Date(sim.t).getUTCHours() + new Date(sim.t).getUTCMinutes() / 60 + b.lon / 15 + 24) % 24;
+    let rv = null, near = null, nd = 1e9;
+    for (const f of fleet) { if (f.r.ai) continue; const s = fleetState(f), d = distNm(b, s); if (d < nd) { nd = d; near = { g: s, r: f.r }; } }
+    if (!near && ghostRoute) near = { g: along(ghostRoute, sim.t), r: rig };
+    if (near) {
+      Deck.setRival(near.r);
+      const g = near.g, w = windAt(g.lat, g.lon, sim.t), c = currentAt(g.lat, g.lon, sim.t), au = w.u - c.u, av = w.v - c.v;
+      const gtws = Math.hypot(au, av), gtwa = norm180(norm360(Math.atan2(-au, -av) * R2D) - g.hdg);
+      rv = { e: (g.lon - b.lon) * 111320 * Math.cos(b.lat * D2R), n: (g.lat - b.lat) * 110540, hdg: g.hdg, twa: gtwa, tws: gtws, sail: bestSail(gtws, gtwa) };
+    }
+    Deck.update({ tws: b.tws, twa: b.twa, bsp: b.bsp, hdg: b.hdg, twd: b.twd, wave: waveAt(b.lat, b.lon, sim.t), sail: b.sail, hour: hr, lat: b.lat, lon: b.lon, rival: rv }, real);
+  }
+  requestAnimationFrame(frame);
+}
+window.TH = { setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
+sim = { t: Date.now(), start: Date.now(), speed: 0 }; player = newBoat(); crew = newCrew(); buildCrewBox(); applyWatch();
+setTcc(); resize(); setFollow(true); say('Loading weather…');
+requestAnimationFrame(t => { last = t; frame(t); });
+loadWeather().catch(err => { WX.live = false; console.warn(err); }).finally(reset);
+})();
