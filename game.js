@@ -101,9 +101,15 @@ function depthAt(lat, lon) {   // metres; 0 = land or drying; -1 = off the chart
 }
 const shallow = (lat, lon) => depthAt(lat, lon) < MIN_DEPTH;
 function segClear(a, b) {
-  const gap = (inChart(a.lat, a.lon) || inChart(b.lat, b.lon)) ? 0.2 : (inUK(a.lat, a.lon) || inUK(b.lat, b.lon)) ? 0.5 : 1.5;
+  const gap = (inChart(a.lat, a.lon) || inChart(b.lat, b.lon)) ? 0.1 : (inUK(a.lat, a.lon) || inUK(b.lat, b.lon)) ? 0.3 : 0.75;
   const n = Math.max(1, Math.ceil(distNm(a, b) / gap));
-  for (let k = 1; k <= n; k++) if (shallow(a.lat + (b.lat - a.lat) * k / n, a.lon + (b.lon - a.lon) * k / n)) return false;
+  // Each sample also checks the two corners of its step, so a route cannot cut between shallow cells that touch corner to corner, or clip one.
+  let la0 = a.lat, lo0 = a.lon;
+  for (let k = 1; k <= n; k++) {
+    const la = a.lat + (b.lat - a.lat) * k / n, lo = a.lon + (b.lon - a.lon) * k / n;
+    if (shallow(la, lo) || shallow(la0, lo) || shallow(la, lo0)) return false;
+    la0 = la; lo0 = lo;
+  }
   return true;
 }
 
@@ -407,7 +413,9 @@ function along(route, t) {
 // Tired crew sail slower, take longer over manoeuvres and can botch them. At zero a person is out until back to 30.
 const CREW_NAMES = ['Skipper', 'Co-skipper'];
 let crew = [];
-const watch = { mode: 'A', rotate: 3, lastSwap: 0, helm: 'hand', size: 2 };
+const watch = { mode: 'A', rotate: 3, lastSwap: 0, helm: 'hand', size: 2, tired: false };
+// Nobody hand-steers to collapse: below 45% the helm hands over to the autopilot, and takes the wheel back above 65%.
+const handNow = () => watch.helm === 'hand' && !watch.tired;
 const crewed = () => watch.size === 8;
 function newCrew() { return (crewed() ? ['Port watch (4)', 'Starboard watch (4)'] : CREW_NAMES.slice(0, watch.size)).map(n => ({ name: n, energy: 90, up: true, forced: false })); }
 function applyWatch() {
@@ -419,7 +427,7 @@ function crewState() {
   const up = crew.filter(c => c.up);
   if (!up.length) return { f: 0.92, n: 0, e: 0 };                      // nobody on deck: autopilot alone
   const e = up.reduce((a, c) => a + c.energy, 0) / up.length;
-  let f = watch.helm === 'hand' ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2) f += 0.02; if (crewed()) f += 0.03;      // weight on the rail, constant trimming
+  let f = handNow() ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2) f += 0.02; if (crewed()) f += 0.03;      // weight on the rail, constant trimming
   f *= e > 60 ? 1 : e > 20 ? 0.90 + 0.10 * (e - 20) / 40 : 0.80 + 0.10 * e / 20;
   return { f, n: up.length, e };
 }
@@ -434,10 +442,15 @@ function crewStep(dt) {
   // Solo: with a rotation set, the skipper naps below for a third of each watch length, on autopilot.
   if (watch.rotate && watch.size === 1 && !crew[0].forced) {
     if (watch.mode === 'A' && sim.t - watch.lastSwap > watch.rotate * 3600e3) { setWatch('none'); say('Skipper below for a nap. Autopilot steering.'); }
-    else if (watch.mode === 'none' && sim.t - watch.lastSwap > watch.rotate * 1200e3 * (crew[0].energy < 40 ? 2 : 1)) { setWatch('A'); say('Skipper back on deck.'); }      // sleeps twice as long when run down
+    else if (watch.mode === 'none' && sim.t - watch.lastSwap > watch.rotate * 1200e3 * (crew[0].energy < 55 ? 2 : 1)) { setWatch('A'); say('Skipper back on deck.'); }      // sleeps twice as long when run down
   }
   camp.hours += h; if (crew.some(c => c.up)) gain('stam', 0.1 * h);
-  let helm = -1; if (watch.helm === 'hand') crew.forEach((c, i) => { if (c.up && (helm < 0 || c.energy > crew[helm].energy)) helm = i; });
+  const upE = crew.filter(c => c.up).map(c => c.energy), bestE = upE.length ? Math.max(...upE) : -1;
+  if (watch.helm === 'hand' && bestE >= 0) {
+    if (!watch.tired && bestE < 45) { watch.tired = true; say('Helm is tired: autopilot on until they have recovered.'); }
+    else if (watch.tired && bestE > 65) { watch.tired = false; say('Rested: back to hand steering.'); }
+  }
+  let helm = -1; if (handNow()) crew.forEach((c, i) => { if (c.up && (helm < 0 || c.energy > crew[helm].energy)) helm = i; });
   if (helm >= 0) gain('helm', 0.25 * h);
   crew.forEach((c, i) => {
     if (c.forced) { c.energy += rest * h; if (c.energy >= 30) { c.forced = false; applyWatch(); say(`${c.name} is back on their feet.`); } return; }
@@ -518,7 +531,7 @@ async function reset() {
   sim = { t: now, start: now, speed: 0 };
   player = newBoat(); ghostRoute = null; myRoute = null; fleet = [];
   skill0 = Object.assign({}, camp.skills); buildPrep();
-  crew = newCrew(); watch.mode = 'A'; watch.lastSwap = now; buildCrewBox(); applyWatch();
+  crew = newCrew(); watch.mode = 'A'; watch.tired = false; watch.lastSwap = now; buildCrewBox(); applyWatch();
   $('result').style.display = 'none'; setSpeed(0); setMode('hdg');
   $('i-course').textContent = race.title;
   const sp = rig.spec, kite = sp && (sp.asym || sp.sym);
@@ -552,27 +565,39 @@ function routeHdg(b, r, twd, tws, c) {
     if (d < 0.15 || (bx * lx + by * ly > 0 && d < Math.max(2, 1.5 * distNm(a, c)))) b.ri++; else break;      // reached it, or sailed just past it
   }
   const held = b.ri < p.length - 1 && !open(b.ri + 1) && distNm(b, p[b.ri]) < 0.3;      // at the end of a leg but the mark is not rounded yet
-  let h = bearing(b, held ? race.marks[b.leg] : p[b.ri]); const twa = norm180(twd - h);
+  const tgt = held ? race.marks[b.leg] : p[b.ri], dT = distNm(b, tgt);
+  let h = bearing(b, tgt); const twa = norm180(twd - h), h0 = h;
   const sg = b.lastSign || (twa >= 0 ? 1 : -1);
-  if (Math.abs(twa) < 38) h = norm360(twd - sg * 40);            // beat on the present tack until the point can be laid
+  // Just tacked or gybed: stay on this tack for a spell, as a crew would, in place of flipping at every route point.
+  const fresh = sim.t - (b.manT || 0) < (race.training ? 300e3 : 480e3), a = Math.abs(twa);
+  // Only when beating or running deep, where the side is a choice. On a reach the other side means the course has changed: follow it.
+  if (fresh && twa * sg < 0 && (a < 45 || a > 155) && distNm(b, race.marks[b.leg]) > 1.5) h = norm360(twd - sg * (a < 45 ? 42 : 165));
+  else if (Math.abs(twa) < 38) h = norm360(twd - sg * 40);            // beat on the present tack until the point can be laid
   else if (Math.abs(twa) > 168) h = norm360(twd - sg * 168);     // never dead downwind: stay on the present gybe
   // Shoal on the track over the ground (heading plus tide): take the nearest sailable heading with clear water, and hold it a few minutes.
-  const clear = x => {
+  const clear = (x, near, lim) => {
     const v = Math.max(2, bestSpeed(tws, norm180(twd - x))), gx = v * Math.sin(x * D2R) + c.u, gy = v * Math.cos(x * D2R) + c.v, g = Math.hypot(gx, gy) || 1;
-    for (const d of [0.05, 0.15, 0.4, 0.8]) if (shallow(b.lat + d / 60 * gy / g, b.lon + d / 60 * gx / g / cl)) return false;
+    for (const d of (near ? [0.03, 0.06, 0.1, 0.15, 0.2] : [0.05, 0.1, 0.15, 0.25, 0.4, 0.6, 0.8])) if (!(d > lim) && shallow(b.lat + d / 60 * gy / g, b.lon + d / 60 * gx / g / cl)) return false;
     return true;
   };
-  if (sim.t < b.avT && clear(b.avH)) return b.avH;
-  if (!clear(h)) for (const off of [20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180]) {
-    const x = norm360(h + off); if (Math.abs(norm180(twd - x)) >= 38 && clear(x)) { h = x; b.avH = x; b.avT = sim.t + 240e3; break; }
+  if (!b.aground) b.bad = []; else if (b.tryH != null) (b.bad = b.bad || []).push(b.tryH);      // headings the chart has just refused
+  const refused = x => b.aground && b.bad.some(y => Math.abs(norm180(x - y)) < 8);
+  if (sim.t < b.avT && !b.aground && clear(b.avH, true)) return b.tryH = b.avH;
+  // Boxed in (a narrow bay or a harbour approach): a second pass looks only a cable or two ahead, so the boat can always work its way out.
+  // b.aground: the last step was refused (a sliver of shoal between two sample points), so the straight line is not clear whatever the samples say.
+  if (b.aground || !(h === h0 ? clear(h, false, Math.max(0.1, dT + 0.05)) : clear(h))) pass: for (const near of [false, true]) for (const off of near ? [0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180] : [20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180]) {
+    const x = norm360(h + off); if (Math.abs(norm180(twd - x)) >= 38 && !refused(x) && clear(x, near)) { h = x; b.avH = x; b.avT = sim.t + (near ? 60e3 : 240e3); break pass; }
   }
-  return h;
+  return b.tryH = h;
 }
-// Automatic sail choice only changes when the better sail is worth at least 5%, so the crew is not worn out by marginal changes.
+// Automatic sail choice only changes when the better sail is worth at least 6%, so the crew is not worn out by marginal changes.
 function autoSail(b, tws, twa, noC0) {
   const best = bestSail(tws, twa, noC0), a = Math.abs(twa);
   if (best === b.sail || (noC0 && b.sail === 'c0')) return best;
-  return SAILS[best].eff(a, tws) > SAILS[b.sail].eff(a, tws) * 1.05 ? best : b.sail;
+  const need = sim.t - (b.sailT || 0) < 1200e3 ? 1.15 : 1.06;      // within 20 minutes of the last change it has to be worth 15%
+  if (!(SAILS[best].eff(a, tws) > SAILS[b.sail].eff(a, tws) * need) || sim.t < (b.avT || 0)) { b.wantS = null; return b.sail; }   // and never for a short dodge round a shoal
+  if (b.wantS !== best) { b.wantS = best; b.wantT = sim.t; }
+  return sim.t - b.wantT >= 180e3 ? best : b.sail;                  // the new sail has to stay the better one for three minutes first
 }
 function physics(b, dt) {
   const w = windAt(b.lat, b.lon, sim.t), c = currentAt(b.lat, b.lon, sim.t);
@@ -588,12 +613,12 @@ function physics(b, dt) {
     let secs = 240 * (cs.n === 2 ? 1 : 1.6) * slow * (crewed() ? 0.6 : 1) * manF;
     if (b.log > 0) { b.nSail++; gain('man', 0.8); }
     if (cs.e < 25 && Math.random() < 0.4 - 0.3 * sk('man')) { secs *= 2; say('Tired hands: the sail change went wrong and took twice as long.'); }
-    b.sail = want; b.penUntil = sim.t + secs * 1000; b.penFactor = 0.7; crewCost(1.5);
+    b.sail = want; b.sailT = sim.t; b.penUntil = sim.t + secs * 1000; b.penFactor = 0.7; crewCost(1.5);
   }
   const sign = Math.sign(twa);
   if (b.lastSign && sign && sign !== b.lastSign) {
     const tack = Math.abs(twa) < 90, secs = (tack ? 60 : 45) * (cs.n === 2 ? 1 : 1.3) * slow * (crewed() ? 0.7 : 1) * manF;
-    tack ? b.nTack++ : b.nGybe++; gain('man', 0.4);
+    tack ? b.nTack++ : b.nGybe++; gain('man', 0.4); b.manT = sim.t;
     b.penUntil = Math.max(b.penUntil, sim.t + secs * 1000); b.penFactor = Math.min(b.penFactor, tack ? 0.5 : 0.6); crewCost(0.5);
   }
   if (sign) b.lastSign = sign;
@@ -602,7 +627,7 @@ function physics(b, dt) {
   const tgtSpd = bestSpeed(tws, twa); if (tgtSpd > 0.5) { b.polSum += Math.min(1.1, bsp / tgtSpd) * dt; b.polT += dt; }
   const gu = bsp * Math.sin(b.hdg * D2R) + c.u, gv = bsp * Math.cos(b.hdg * D2R) + c.v;
   const nlat = b.lat + gv * dt / 3600 / 60, nlon = b.lon + gu * dt / 3600 / (60 * Math.cos(b.lat * D2R));
-  if (shallow(nlat, nlon)) { b.aground = true; bsp = 0; b.sog = 0; }
+  if (shallow(nlat, nlon) || (shallow(b.lat, nlon) && shallow(nlat, b.lon))) { b.aground = true; bsp = 0; b.sog = 0; }      // no squeezing between two shoal cells that touch at a corner
   else {
     b.aground = false; b.lat = nlat; b.lon = nlon;
     b.sog = Math.hypot(gu, gv); b.cog = norm360(Math.atan2(gu, gv) * R2D); b.log += b.sog * dt / 3600;
@@ -727,7 +752,7 @@ function hud() {
     $('cs' + i).textContent = (c.forced ? 'out cold' : c.up ? 'on watch' : 'resting') + ' · ' + c.energy.toFixed(0) + '%';
     const bar = $('cb' + i); bar.style.width = c.energy + '%'; bar.style.background = c.energy > 60 ? '#51cf66' : c.energy > 25 ? '#fcc419' : '#ff6b6b';
   });
-  $('i-crew').textContent = `Boat is sailing at ${(cs.f * 100).toFixed(0)}% of its polar` + (cs.n === 0 ? ': nobody on deck, autopilot only, no sail changes.' : cs.n === 2 ? ', both on deck.' : watch.helm === 'hand' ? ', one hand steering.' : ', one on watch with the autopilot.');
+  $('i-crew').textContent = `Boat is sailing at ${(cs.f * 100).toFixed(0)}% of its polar` + (cs.n === 0 ? ': nobody on deck, autopilot only, no sail changes.' : cs.n === 2 ? ', both on deck.' : handNow() ? ', one hand steering.' : ', one on watch with the autopilot.');
   $('clock').textContent = new Date(sim.t).toUTCString().slice(5, 22) + ' UTC';
   const m = $('msg'); m.style.display = b.aground ? 'block' : 'none';
   if (b.aground) m.textContent = depthAt(b.lat, b.lon) < 0 ? 'Edge of the chart. Turn back.' : 'Aground: under 3 m ahead. Steer for deeper water.';
