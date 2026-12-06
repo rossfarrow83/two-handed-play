@@ -81,7 +81,7 @@
 <div id="app">
   <div id="mapwrap">
     <div id="map"></div><canvas id="overlay"></canvas><canvas id="deck"></canvas>
-    <div id="status">Loading weather…</div>
+    <div id="status">Loading game files (about 6 MB, slower on mobile data)…</div>
     <div id="msg"></div>
     <div id="zoom"><button id="follow" title="Follow boat">◎</button><button id="whole" title="Whole course">⤢</button><button id="pt" title="Bigger or smaller control panel">▤</button></div>
     <div id="views"><button data-v="chart" class="on">Chart</button><button data-v="helm">Helm</button><button data-v="cockpit">Cockpit</button><button data-v="bow">Bow</button><button data-v="outside">Outside</button><button id="snd">Sound</button></div>
@@ -185,15 +185,24 @@
     </section>
   </div>
 </div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="depth.js"></script>
-<script src="depth_atl.js"></script>
-<script src="depth_uk.js"></script>
-<script src="polars.js"></script>
-<script src="wxconfig.js"></script>
-<script src="elev.js"></script>
-<script src="deck.js"></script>
-<script src="game.js"></script>
+<script>
+// Show any load or script failure in the status box, so a phone with no console still says what went wrong.
+(function () {
+  var box = function (t) { var e = document.getElementById('status'); if (e) { e.textContent = t; e.style.background = '#7a1f1f'; } };
+  window.THfail = function (f) { box('Could not load ' + f + '. Check the connection and reload the page.'); };
+  window.addEventListener('error', function (e) { if (e.message) box('Problem: ' + e.message + ' (' + String(e.filename || '').split('/').pop() + ':' + e.lineno + ')..'); });
+  window.addEventListener('unhandledrejection', function (e) { box('Problem: ' + (e.reason && e.reason.message || e.reason) + '..'); });
+})();
+</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" onerror="THfail('the map library')"></script>
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js" onerror="THfail('the 3D library')"></script>
+<script src="depth.js" onerror="THfail('depth.js')"></script>
+<script src="depth_atl.js" onerror="THfail('depth_atl.js')"></script>
+<script src="depth_uk.js" onerror="THfail('depth_uk.js')"></script>
+<script src="polars.js" onerror="THfail('polars.js')"></script>
+<script src="wxconfig.js" onerror="THfail('wxconfig.js')"></script>
+<script src="elev.js" onerror="THfail('elev.js')"></script>
+<script src="deck.js" onerror="THfail('deck.js')"></script>
+<script src="game.js" onerror="THfail('game.js')"></script>
 </body>
 </html>

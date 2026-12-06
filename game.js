@@ -216,6 +216,11 @@ const WX = { live: false, t0: 0, wind: null, sea: null, fine: [] };
 function gridPts(g) { const p = []; for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) p.push([g.s + j * g.dy, g.w + i * g.dx]); return p; }
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const wxProg = { done: 0, total: 0 };
+// fetch that gives up: on a phone a stalled request otherwise hangs the game on "Loading weather" for ever
+async function tfetch(url, ms) {
+  const ac = new AbortController(), id = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { signal: ac.signal }); } finally { clearTimeout(id); }
+}
 async function fetchPts(base, pts, vars, days, extra) {
   const out = [];
   for (let k = 0; k < pts.length; k += 100) {
@@ -223,7 +228,10 @@ async function fetchPts(base, pts, vars, days, extra) {
     const url = `${base}?latitude=${c.map(p => p[0]).join(',')}&longitude=${c.map(p => p[1]).join(',')}&hourly=${vars}&forecast_days=${days}&timezone=GMT${extra || ''}`;
     let r;
     for (let tries = 0; ; tries++) {      // the free feed is rate-limited: wait a minute and carry on
-      r = await fetch(url);
+      try { r = await tfetch(url, 25000); } catch (e) {
+        if (tries >= 2) throw new Error('weather feed not answering');
+        say(`Weather feed is slow to answer. Trying again (${wxProg.done} of ${wxProg.total} points loaded)…`); await pause(1500); continue;
+      }
       if (r.status !== 429 || tries >= 3) break;
       for (let w = 60; w > 0; w -= 5) { say(`Weather feed is rate-limited. Resuming in ${w} s (${wxProg.done} of ${wxProg.total} points loaded)…`); await pause(5000); }
     }
@@ -254,7 +262,7 @@ async function loadWeather() {
   try { for (const k of Object.keys(localStorage)) if (/^th_wx_v[123]/.test(k)) localStorage.removeItem(k); } catch (e) {}
   // Our own weather server, when the game is served by it: one cached forecast for everyone, no wait and no rate limit.
   try {
-    const r = await fetch('wx/' + W.id + '.json');
+    const r = await tfetch('wx/' + W.id + '.json', 8000);
     if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
       const c = await r.json();
       if (race.wx !== W) return 'stale';
