@@ -821,3 +821,6 @@ setTcc(); resize(); setFollow(true); say('Loading weather…');
 requestAnimationFrame(t => { last = t; frame(t); });
 loadWeather().catch(err => { WX.live = false; console.warn(err); }).finally(reset);
 })();
+
+// Phone: the ▤ button swaps the control panel between small and large.
+document.getElementById('pt').onclick = () => { document.getElementById('app').classList.toggle('big'); setTimeout(() => { window.TH.map.invalidateSize(); window.dispatchEvent(new Event('resize')); }, 60); };
