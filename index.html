@@ -95,12 +95,15 @@
     </section>
     <section id="s-setup">
     <div class="row"><span>Race</span><select id="race" style="flex:1"><option value="training">Training: Solent triangle (skills build faster)</option><option value="fastnet" selected>Cowes – Fastnet Rock – Cherbourg (crewed, two-handed, solo)</option><option value="rhum">Transatlantic solo, Saint-Malo to Guadeloupe</option><option value="tjv">Transatlantic two-handed, Le Havre to Martinique</option><option value="rbi">Round Britain and Ireland (crewed, two-handed)</option></select></div>
+    <div class="row"><span>Start</span><select id="startoff" style="flex:1"><option value="0" selected>Now</option><option value="24">In 1 day</option><option value="48">In 2 days</option><option value="72">In 3 days</option></select></div>
     <div class="row"><span>Boat</span><select id="boat" style="flex:1"></select></div>
     <div class="sub" id="i-pol"></div>
     </section>
     <section id="s-inst">
     <div class="grid">
       <div class="tile"><span>Boat spd</span><b id="i-bsp">–</b></div>
+      <div class="tile"><span>Target spd</span><b id="i-tgt">–</b></div>
+      <div class="tile"><span>Of target</span><b id="i-pct">–</b></div>
       <div class="tile"><span>SOG</span><b id="i-sog">–</b></div>
       <div class="tile"><span>COG</span><b id="i-cog">–</b></div>
       <div class="tile"><span>Heading</span><b id="i-hdg">–</b></div>

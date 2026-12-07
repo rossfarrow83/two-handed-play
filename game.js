@@ -583,8 +583,16 @@ function newBoat() {
     aground: false, leg: 0, done: false, finishT: 0, nTack: 0, nGybe: 0, nSail: 0, polSum: 0, polT: 0 };
 }
 const say = s => $('status').textContent = s;
+// Start-time choices, each labelled with the forecast wind at the start line at that time.
+function startLabels() {
+  [...$('startoff').options].forEach(o => {
+    const h = +o.value, w = windAt(race.start.lat, race.start.lon, Date.now() + h * 3600e3);
+    o.textContent = (h ? `In ${h / 24} day${h > 24 ? 's' : ''}` : 'Now') + (WX.live ? `: ${Math.hypot(w.u, w.v).toFixed(0)} kn of wind at the start` : '');
+  });
+}
 async function reset() {
-  const my = ++token, now = Date.now();
+  startLabels();
+  const my = ++token, off = +$('startoff').value * 3600e3, now = Date.now() + off;
   sim = { t: now, start: now, speed: 0 };
   player = newBoat(); ghostRoute = null; myRoute = null; fleet = [];
   skill0 = Object.assign({}, camp.skills); buildPrep();
@@ -597,11 +605,13 @@ async function reset() {
   if (my !== token) return;
   ghostRoute = r;
   if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
+  const w00 = windAt(race.start.lat, race.start.lon, now), w0 = Math.hypot(w00.u, w00.v);
   const wEnd = WX.live ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
   say((WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
     (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
+    (w0 < 5 ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
     (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
-  sim.start = sim.t = watch.lastSwap = Date.now(); if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
+  sim.start = sim.t = watch.lastSwap = Date.now() + off; if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
   setSpeed(race.training ? 60 : 600); buildFleet(my);
 }
 async function routeMe() {
@@ -805,6 +815,8 @@ function draw() {
 const deg = v => String(Math.round(norm360(v)) % 360).padStart(3, '0') + '°';
 function hud() {
   const b = player, tgt = race.marks[b.leg], brg = bearing(b, tgt);
+  const tg = bestSpeed(b.tws, b.twa);
+  $('i-tgt').textContent = tg.toFixed(1); $('i-pct').textContent = tg > 0.3 ? Math.round(100 * b.bsp / tg) + '%' : '–';
   $('i-bsp').textContent = b.bsp.toFixed(1); $('i-sog').textContent = b.sog.toFixed(1); $('i-cog').textContent = deg(b.cog);
   $('i-hdg').textContent = deg(b.hdg);
   $('i-twa').textContent = Math.abs(b.twa).toFixed(0) + '°' + (b.twa >= 0 ? ' S' : ' P');
@@ -891,6 +903,7 @@ async function setRace(id) {
   if (race === R) reset();
 }
 $('race').onchange = e => setRace(e.target.value);
+$('startoff').onchange = reset;
 map.on('dragstart', () => setFollow(false));
 map.on('click', e => { setMode('hdg'); player.hdg = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
 map.on('resize', resize);
