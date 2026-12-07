@@ -101,13 +101,15 @@ function depthAt(lat, lon) {   // metres; 0 = land or drying; -1 = off the chart
 }
 const shallow = (lat, lon) => depthAt(lat, lon) < MIN_DEPTH;
 function segClear(a, b) {
-  const gap = (inChart(a.lat, a.lon) || inChart(b.lat, b.lon)) ? 0.1 : (inUK(a.lat, a.lon) || inUK(b.lat, b.lon)) ? 0.3 : 0.75;
+  const fine = inChart(a.lat, a.lon) || inChart(b.lat, b.lon);
+  const gap = fine ? 0.2 : (inUK(a.lat, a.lon) || inUK(b.lat, b.lon)) ? 0.5 : 1.5;      // about half a chart cell
   const n = Math.max(1, Math.ceil(distNm(a, b) / gap));
-  // Each sample also checks the two corners of its step, so a route cannot cut between shallow cells that touch corner to corner, or clip one.
+  // On the coarse charts each sample also checks the two corners of its step, so a route cannot cut between shallow cells
+  // that touch corner to corner. The fine Channel chart skips this: its cells are 400 m and the check would slow routing sixfold.
   let la0 = a.lat, lo0 = a.lon;
   for (let k = 1; k <= n; k++) {
     const la = a.lat + (b.lat - a.lat) * k / n, lo = a.lon + (b.lon - a.lon) * k / n;
-    if (shallow(la, lo) || shallow(la0, lo) || shallow(la, lo0)) return false;
+    if (shallow(la, lo) || (!fine && (shallow(la0, lo) || shallow(la, lo0)))) return false;
     la0 = la; lo0 = lo;
   }
   return true;
@@ -248,6 +250,30 @@ async function fetchPts(base, pts, vars, days, extra) {
   }
   return out;
 }
+const ERDDAP = 'https://pae-paha.pacioos.hawaii.edu/erddap/griddap/', TIDE_FEED = true;
+// One gridded field from the data server as CSV: every time step from now to the end of the forecast, on our own grid.
+// The server's grid is half a degree with longitudes 0 to 360, so a box that spans Greenwich is asked for in two parts.
+async function fetchGrid(ds, vars, g, every, depth) {
+  const t0 = new Date(Math.floor(Date.now() / 10800e3) * 10800e3).toISOString().slice(0, 19) + 'Z';
+  const n = g.nx * g.ny, T = [], idx = new Map(), out = vars.map(() => []), o = depth ? 2 : 1, lonOf = i => g.w + i * g.dx;
+  let ineg = 0; while (ineg < g.nx && lonOf(ineg) < 0) ineg++;
+  const segs = []; if (ineg > 0) segs.push([lonOf(0) + 360, lonOf(ineg - 1) + 360]); if (ineg < g.nx) segs.push([lonOf(ineg), lonOf(g.nx - 1)]);
+  for (const [a, b] of segs) {
+    const dims = `[(${t0}):${every}:(last)]${depth ? '[(0.0)]' : ''}[(${g.s}):${Math.round(g.dy / 0.5)}:(${g.s + (g.ny - 1) * g.dy})][(${a}):${Math.round(g.dx / 0.5)}:(${b})]`;
+    const url = (ERDDAP + ds + '.csv?' + vars.map(v => v + dims).join(',')).replace(/\[/g, '%5B').replace(/\]/g, '%5D');
+    let r; for (let tries = 0; ; tries++) { try { r = await tfetch(url, 90000); if (r.ok) break; } catch (e) {} if (tries >= 1) throw new Error('weather server not answering'); await pause(2000); }
+    const rows = (await r.text()).split('\n');
+    for (let k = 2; k < rows.length; k++) {
+      const c = rows[k].split(','); if (c.length < o + 2 + vars.length) continue;
+      let ti = idx.get(c[0]); if (ti === undefined) { ti = T.length; idx.set(c[0], ti); T.push(c[0]); }
+      const lon = +c[o + 1], j = Math.round((+c[o] - g.s) / g.dy), i = Math.round(((lon > 180 ? lon - 360 : lon) - g.w) / g.dx);
+      if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) continue;
+      for (let q = 0; q < vars.length; q++) { const v = c[o + 2 + q]; if (!out[q][ti]) out[q][ti] = new Array(n).fill(null); out[q][ti][j * g.nx + i] = v === 'NaN' || v === '' ? null : +v; }
+    }
+  }
+  if (T.length < 2) throw new Error('no forecast returned');
+  return { t0: Date.parse(T[0]), dt: (Date.parse(T[1]) - Date.parse(T[0])) / 3600e3, out };
+}
 function toUV(locs, spdKey, dirKey, scale, from, dec) {
   const nh = locs[0].hourly.time.length, U = [], V = [], rd = v => Math.round(v * dec) / dec;
   for (let h = 0; h < nh; h++) {
@@ -263,45 +289,57 @@ function toUV(locs, spdKey, dirKey, scale, from, dec) {
   return { U, V };
 }
 async function loadWeather() {
-  const R = race, W = R.wx, key = 'th_wx_v4_' + W.id, thin = (A, n) => n > 1 ? A.filter((_, i) => i % n === 0) : A;
+  const R = race, W = R.wx, key = 'th_wx_v5_' + W.id, thin = (A, n) => n > 1 ? A.filter((_, i) => i % n === 0) : A;
   WX.live = false;
-  try { for (const k of Object.keys(localStorage)) if (/^th_wx_v[123]/.test(k)) localStorage.removeItem(k); } catch (e) {}
+  try { for (const k of Object.keys(localStorage)) if (/^th_wx_v[1234]/.test(k)) localStorage.removeItem(k); } catch (e) {}
   // Our own weather server, when the game is served by it: one cached forecast for everyone, no wait and no rate limit.
   try {
     const r = await tfetch('wx/' + W.id + '.json', 8000);
     if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
       const c = await r.json();
       if (race.wx !== W) return 'stale';
-      if (c && c.wx && c.wx.wind) { Object.assign(WX, c.wx, { live: true, from: 'server' }); return 'server'; }
+      if (c && c.v === 5 && c.wx && c.wx.wind) { Object.assign(WX, c.wx, { live: true, from: 'server' }); return 'server'; }
     }
   } catch (e) {}
   try {
     const c = JSON.parse(localStorage.getItem(key) || 'null');
     if (c && Date.now() - c.fetched < 3 * 3600e3) { Object.assign(WX, c.wx, { live: true, from: 'browser cache' }); return 'cached'; }
   } catch (e) {}
-  const n = g => g.nx * g.ny, CUR = 'ocean_current_velocity,ocean_current_direction';
-  wxProg.done = 0; wxProg.total = n(W.wind.g) + n(W.sea.g) + W.fine.reduce((a, f) => a + n(f.g), 0);
-  const wl = await fetchPts('https://api.open-meteo.com/v1/forecast', gridPts(W.wind.g), 'wind_speed_10m,wind_direction_10m', W.wind.days, '&wind_speed_unit=kn');
-  const cl = await fetchPts('https://marine-api.open-meteo.com/v1/marine', gridPts(W.sea.g), CUR + ',wave_height', W.sea.days);
-  const fls = []; for (const f of W.fine) fls.push(await fetchPts('https://marine-api.open-meteo.com/v1/marine', gridPts(f.g), CUR, f.days));
+  // Wind and waves: NOAA GFS and WaveWatch III from the PacIOOS data server, free to use and redistribute. One request per field.
+  say('Loading wind (NOAA GFS)…');
+  const wd = await fetchGrid('ncep_global', ['ugrd10m', 'vgrd10m'], W.wind.g, 1, false);
   if (race.wx !== W) return 'stale';
-  // Grid points on land have no current. Give each the nearest sea point's, so a coastline does not water down the stream beside it.
-  const fillLand = (g, locs) => {
-    const ok = locs.map(l => l.hourly.ocean_current_velocity.some(v => v != null));
-    locs.forEach((l, i) => {
-      if (ok[i]) return;
-      let b = -1, bd = 1e9; const x = i % g.nx, y = Math.floor(i / g.nx);
-      for (let k = 0; k < locs.length; k++) if (ok[k]) { const d = (k % g.nx - x) ** 2 + (Math.floor(k / g.nx) - y) ** 2; if (d < bd) { bd = d; b = k; } }
-      if (b >= 0 && bd <= 4) { l.hourly.ocean_current_velocity = locs[b].hourly.ocean_current_velocity; l.hourly.ocean_current_direction = locs[b].hourly.ocean_current_direction; }
-    });
-  };
-  fillLand(W.sea.g, cl); W.fine.forEach((f, i) => fillLand(f.g, fls[i]));
-  const mk = (cfg, l, a, b, sc, from, dec) => { const o = toUV(l, a, b, sc, from, dec); return { g: cfg.g, dt: cfg.every, U: thin(o.U, cfg.every), V: thin(o.V, cfg.every) }; };
-  const wx = { t0: Date.parse(wl[0].hourly.time[0] + ':00Z') };
-  wx.wind = mk(W.wind, wl, 'wind_speed_10m', 'wind_direction_10m', 1, true, 10);
-  wx.sea = mk(W.sea, cl, 'ocean_current_velocity', 'ocean_current_direction', 1 / 1.852, false, 10);
-  wx.sea.H = thin(cl[0].hourly.time.map((_, h) => cl.map(l => l.hourly.wave_height[h] == null ? 0 : Math.round(l.hourly.wave_height[h] * 10) / 10)), W.sea.every);
-  wx.fine = W.fine.map((f, i) => mk(f, fls[i], 'ocean_current_velocity', 'ocean_current_direction', 1 / 1.852, false, 10));
+  const KT = 1.94384, r1 = v => Math.round(v * 10) / 10, hold = (A, sc) => A.map((row, h) => row.map((v, i) => v == null ? (h ? null : 0) : r1(v * sc)));
+  const fillT = A => { for (let h = 1; h < A.length; h++) for (let i = 0; i < A[h].length; i++) if (A[h][i] == null) A[h][i] = A[h - 1][i]; return A; };
+  const wx = { t0: wd.t0, wind: { g: W.wind.g, dt: wd.dt, t0: wd.t0, U: fillT(hold(wd.out[0], KT)), V: fillT(hold(wd.out[1], KT)) }, wave: null, sea: null, fine: [] };
+  try {
+    say('Loading waves (WaveWatch III)…');
+    const wv = await fetchGrid('ww3_global', ['Thgt'], W.wind.g, 3, true);
+    wx.wave = { g: W.wind.g, dt: wv.dt, t0: wv.t0, H: wv.out[0].map(row => row.map(v => v == null ? 0 : r1(v))) };
+  } catch (e) { console.warn('waves', e); }
+  if (race.wx !== W) return 'stale';
+  // Tidal streams and currents still come from Open-Meteo's free tier (not for commercial use). Set TIDE_FEED to false to run without them.
+  if (TIDE_FEED) try {
+    const n = g => g.nx * g.ny, CUR = 'ocean_current_velocity,ocean_current_direction';
+    wxProg.done = 0; wxProg.total = n(W.sea.g) + W.fine.reduce((a, f) => a + n(f.g), 0);
+    const cl = await fetchPts('https://marine-api.open-meteo.com/v1/marine', gridPts(W.sea.g), CUR, W.sea.days);
+    const fls = []; for (const f of W.fine) fls.push(await fetchPts('https://marine-api.open-meteo.com/v1/marine', gridPts(f.g), CUR, f.days));
+    if (race.wx !== W) return 'stale';
+    // Grid points on land have no current. Give each the nearest sea point's, so a coastline does not water down the stream beside it.
+    const fillLand = (g, locs) => {
+      const ok = locs.map(l => l.hourly.ocean_current_velocity.some(v => v != null));
+      locs.forEach((l, i) => {
+        if (ok[i]) return;
+        let b = -1, bd = 1e9; const x = i % g.nx, y = Math.floor(i / g.nx);
+        for (let k = 0; k < locs.length; k++) if (ok[k]) { const d = (k % g.nx - x) ** 2 + (Math.floor(k / g.nx) - y) ** 2; if (d < bd) { bd = d; b = k; } }
+        if (b >= 0 && bd <= 4) { l.hourly.ocean_current_velocity = locs[b].hourly.ocean_current_velocity; l.hourly.ocean_current_direction = locs[b].hourly.ocean_current_direction; }
+      });
+    };
+    fillLand(W.sea.g, cl); W.fine.forEach((f, i) => fillLand(f.g, fls[i]));
+    const ct0 = Date.parse(cl[0].hourly.time[0] + ':00Z');
+    const mk = (cfg, l) => { const o = toUV(l, 'ocean_current_velocity', 'ocean_current_direction', 1 / 1.852, false, 10); return { g: cfg.g, dt: cfg.every, t0: ct0, U: thin(o.U, cfg.every), V: thin(o.V, cfg.every) }; };
+    wx.sea = mk(W.sea, cl); wx.fine = W.fine.map((f, i) => mk(f, fls[i]));
+  } catch (e) { console.warn('tide', e); }
   Object.assign(WX, wx, { live: true, from: 'feed' });
   const blob = JSON.stringify({ fetched: Date.now(), wx });
   try { localStorage.setItem(key, blob); } catch (e) {     // browser storage full: drop the other races' weather and try once more
@@ -310,7 +348,7 @@ async function loadWeather() {
   return 'live';
 }
 function sample(F, A, lat, lon, t) {
-  const g = F.g, fh = clamp((t - WX.t0) / 3600e3 / F.dt, 0, A.length - 1.001);
+  const g = F.g, fh = clamp((t - (F.t0 || WX.t0)) / 3600e3 / F.dt, 0, A.length - 1.001);
   const h = Math.floor(fh), ft = fh - h;
   const x = clamp((lon - g.w) / g.dx, 0, g.nx - 1.001), y = clamp((lat - g.s) / g.dy, 0, g.ny - 1.001);
   const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, k = j * g.nx + i;
@@ -318,7 +356,7 @@ function sample(F, A, lat, lon, t) {
   return f(A[h]) * (1 - ft) + f(A[h + 1]) * ft;
 }
 const inGrid = (g, lat, lon) => lon >= g.w && lon <= g.w + (g.nx - 1) * g.dx && lat >= g.s && lat <= g.s + (g.ny - 1) * g.dy;
-const ended = (F, t) => (t - WX.t0) / 3600e3 / F.dt > F.U.length - 1;      // past the end of this forecast
+const ended = (F, t) => (t - (F.t0 || WX.t0)) / 3600e3 / F.dt > F.U.length - 1;      // past the end of this forecast
 function windAt(lat, lon, t) {
   if (!WX.live) { // made-up fallback: south-westerly, slowly veering
     const d = (225 + 30 * Math.sin(t / 3600e3 / 18)) * D2R, s = 15 + 4 * Math.sin(t / 3600e3 / 7 + lon);
@@ -330,10 +368,10 @@ function windAt(lat, lon, t) {
 function currentAt(lat, lon, t) {
   if (!WX.live) return { u: 0, v: 0 };
   for (const F of WX.fine) if (inGrid(F.g, lat, lon) && !ended(F, t)) return { u: sample(F, F.U, lat, lon, t), v: sample(F, F.V, lat, lon, t) };
-  if (ended(WX.sea, t)) return { u: 0, v: 0 };
+  if (!WX.sea || ended(WX.sea, t)) return { u: 0, v: 0 };
   return { u: sample(WX.sea, WX.sea.U, lat, lon, t), v: sample(WX.sea, WX.sea.V, lat, lon, t) };
 }
-function waveAt(lat, lon, t) { return WX.live ? sample(WX.sea, WX.sea.H, lat, lon, t) : 0; }
+function waveAt(lat, lon, t) { return WX.live && WX.wave ? sample(WX.wave, WX.wave.H, lat, lon, t) : 0; }
 
 // ---------- Weather router (isochrones) ----------
 // Sails best sail at every angle, uses forecast wind and tide, keeps to water deeper than MIN_DEPTH.
@@ -442,7 +480,7 @@ function crewStep(dt) {
   // Solo: with a rotation set, the skipper naps below for a third of each watch length, on autopilot.
   if (watch.rotate && watch.size === 1 && !crew[0].forced) {
     if (watch.mode === 'A' && sim.t - watch.lastSwap > watch.rotate * 3600e3) { setWatch('none'); say('Skipper below for a nap. Autopilot steering.'); }
-    else if (watch.mode === 'none' && sim.t - watch.lastSwap > watch.rotate * 1200e3 * (crew[0].energy < 55 ? 2 : 1)) { setWatch('A'); say('Skipper back on deck.'); }      // sleeps twice as long when run down
+    else if (watch.mode === 'none' && sim.t - watch.lastSwap > watch.rotate * 1200e3 * (crew[0].energy < 35 ? 3 : crew[0].energy < 55 ? 2 : 1)) { setWatch('A'); say('Skipper back on deck.'); }      // sleeps two or three times as long when run down
   }
   camp.hours += h; if (crew.some(c => c.up)) gain('stam', 0.1 * h);
   const upE = crew.filter(c => c.up).map(c => c.energy), bestE = upE.length ? Math.max(...upE) : -1;
@@ -540,10 +578,10 @@ async function reset() {
   if (my !== token) return;
   ghostRoute = r;
   if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
-  const held = r && r.eta - now > race.wx.wind.days * 86400e3;
-  say((WX.live ? 'Live forecast: wind, waves and current. ' : 'No live weather: made-up south-westerly, no tide. ') +
+  const wEnd = WX.live ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
+  say((WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
     (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
-    (held ? ` The wind forecast ends after ${race.wx.wind.days} days; the rest uses the last forecast, held.` : ''));
+    (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
   sim.start = sim.t = watch.lastSwap = Date.now(); if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
   setSpeed(race.training ? 60 : 600); buildFleet(my);
 }
