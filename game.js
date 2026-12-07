@@ -53,6 +53,9 @@ const RACES = {
       { name: 'Class40 2', rig: 'class40', div: 'double', skill: 0.95 }, { name: 'Class40 3', rig: 'class40', div: 'double', skill: 0.94 },
       { name: 'Open 1', rig: 'figaro3', div: 'double', skill: 0.96 }, { name: 'Open 2', rig: 'sf3300', div: 'double', skill: 0.95 },
       { name: 'Open 3', rig: 'jpk1030', div: 'double', skill: 0.95 }, { name: 'Open 4', rig: 'sf3600', div: 'double', skill: 0.94 }] },
+  first: { id: 'first', title: 'First sail: out to West mark and back, about 8 nm, with a coach.', start: { lat: 50.785, lon: -1.31 }, zoom: 12, sizes: [2], ocean: false, irc: true, training: true, guided: true,
+    marks: [{ lat: 50.757, lon: -1.40, r: 0.15, pr: 0.3, name: 'West mark' }, { lat: 50.785, lon: -1.31, r: 0.15, pr: 0.3, name: 'Finish' }],
+    bounds: [[50.70, -1.50], [50.84, -1.10]], wx: WXC.ch, entries: [] },
   training: { id: 'training', title: 'Training: Solent triangle, about 16 nm. Skills build four times faster here.', start: { lat: 50.785, lon: -1.31 }, zoom: 12, sizes: [8, 2, 1], ocean: false, irc: true, training: true,
     marks: [{ lat: 50.757, lon: -1.40, r: 0.15, pr: 0.3, name: 'West mark' }, { lat: 50.775, lon: -1.20, r: 0.15, pr: 0.3, name: 'East mark' }, { lat: 50.785, lon: -1.31, r: 0.15, pr: 0.3, name: 'Finish' }],
     bounds: [[50.70, -1.50], [50.84, -1.10]], wx: WXC.ch, entries: [] },
@@ -371,7 +374,10 @@ function sample(F, A, lat, lon, t) {
 }
 const inGrid = (g, lat, lon) => lon >= g.w && lon <= g.w + (g.nx - 1) * g.dx && lat >= g.s && lat <= g.s + (g.ny - 1) * g.dy;
 const ended = (F, t) => (t - (F.t0 || WX.t0)) / 3600e3 / F.dt > F.U.length - 1;      // past the end of this forecast
+// Set breeze: a steady 12 kn south-westerly with no tide and flat water. Always used for the guided first sail.
+const setWx = () => race.guided || $('wxmode').value === 'set';
 function windAt(lat, lon, t) {
+  if (setWx()) return { u: 8.49, v: 8.49 };
   if (!WX.live) { // made-up fallback: south-westerly, slowly veering
     const d = (225 + 30 * Math.sin(t / 3600e3 / 18)) * D2R, s = 15 + 4 * Math.sin(t / 3600e3 / 7 + lon);
     return { u: -s * Math.sin(d), v: -s * Math.cos(d) };
@@ -380,12 +386,12 @@ function windAt(lat, lon, t) {
 }
 // Tide turns every six hours, so a current is never held past its forecast: finest grid that still has data, else none.
 function currentAt(lat, lon, t) {
-  if (!WX.live) return { u: 0, v: 0 };
+  if (setWx() || !WX.live) return { u: 0, v: 0 };
   for (const F of WX.fine) if (inGrid(F.g, lat, lon) && !ended(F, t)) return { u: sample(F, F.U, lat, lon, t), v: sample(F, F.V, lat, lon, t) };
   if (!WX.sea || ended(WX.sea, t)) return { u: 0, v: 0 };
   return { u: sample(WX.sea, WX.sea.U, lat, lon, t), v: sample(WX.sea, WX.sea.V, lat, lon, t) };
 }
-function waveAt(lat, lon, t) { return WX.live && WX.wave ? sample(WX.wave, WX.wave.H, lat, lon, t) : 0; }
+function waveAt(lat, lon, t) { return WX.live && !setWx() && WX.wave ? sample(WX.wave, WX.wave.H, lat, lon, t) : 0; }
 
 // ---------- Weather router (isochrones) ----------
 // Sails best sail at every angle, uses forecast wind and tide, keeps to water deeper than MIN_DEPTH.
@@ -587,7 +593,7 @@ const say = s => $('status').textContent = s;
 function startLabels() {
   [...$('startoff').options].forEach(o => {
     const h = +o.value, w = windAt(race.start.lat, race.start.lon, Date.now() + h * 3600e3);
-    o.textContent = (h ? `In ${h / 24} day${h > 24 ? 's' : ''}` : 'Now') + (WX.live ? `: ${Math.hypot(w.u, w.v).toFixed(0)} kn of wind at the start` : '');
+    o.textContent = (h ? `In ${h / 24} day${h > 24 ? 's' : ''}` : 'Now') + (WX.live && !setWx() ? `: ${Math.hypot(w.u, w.v).toFixed(0)} kn of wind at the start` : '');
   });
 }
 async function reset() {
@@ -606,13 +612,13 @@ async function reset() {
   ghostRoute = r;
   if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
   const w00 = windAt(race.start.lat, race.start.lon, now), w0 = Math.hypot(w00.u, w00.v);
-  const wEnd = WX.live ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
-  say((WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
+  const wEnd = WX.live && !setWx() ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
+  say((setWx() ? 'Set breeze: a steady 12 kn south-westerly, no tide. ' : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
     (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
     (w0 < 5 ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
     (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
   sim.start = sim.t = watch.lastSwap = Date.now() + off; if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
-  setSpeed(race.training ? 60 : 600); buildFleet(my);
+  setSpeed(race.guided ? 0 : race.training ? 60 : 600); buildFleet(my); coachStart();
 }
 async function routeMe() {
   const my = token, b = player, wasSpeed = sim.speed; setSpeed(0);
@@ -811,9 +817,40 @@ function draw() {
   boatShape(player.lat, player.lon, player.hdg, '#ff922b');
 }
 
+// ---------- Coach (guided first sail) ----------
+// Each step shows a prompt and waits for the player to do it. Time pauses on every new prompt so there is no rush to read it.
+const COACH = [
+  { t: 'Welcome aboard. This is a short sail in a steady 12 knot south-westerly with no tide. The arrows on the chart show the wind. Your first mark, West mark, is straight upwind. Press <b>Continue</b> to start the clock.', ok: () => sim.speed > 0 },
+  { t: 'No boat sails straight into the wind. Press <b>Hold wind angle</b>: the boat then keeps a fixed angle to the wind, which is how you sail upwind.', ok: b => b.mode === 'twa' },
+  { t: 'Now use the <b>degree buttons</b> until <b>TWA</b> reads between 40° and 50°. Watch <b>Boat spd</b> against <b>Target spd</b>. Closer to the wind is slower but points nearer the mark; <b>VMG mark</b> is the speed that counts.', ok: b => b.mode === 'twa' && Math.abs(b.twa) >= 38 && Math.abs(b.twa) <= 52 && b.bsp > 3 },
+  { t: 'You are beating. You cannot reach the mark on this tack alone, so you zigzag. Sail on for a few minutes, then press <b>Tack / gybe</b>. A tack costs about a minute at half speed.', ok: b => b.nTack > 0 },
+  { t: 'Tacked. Keep going, and tack again when the mark is about level with you. Pass within 0.3 nm of West mark: the <b>Next mark</b> tile shows the distance.', ok: b => b.leg > 0 },
+  { t: 'Mark rounded. The finish is downwind. Press <b>Hold compass course</b>, then <b>tap the chart</b> just to one side of the Finish to steer there. The crew will change to a downwind sail, which takes a few minutes at reduced speed.', ok: b => b.mode === 'hdg' && Math.abs(b.twa) > 110 },
+  { t: 'Straight downwind is slow. Press <b>Hold wind angle</b> and set <b>TWA</b> near 150°: watch <b>Boat spd</b> rise. To change sides downwind, press <b>Tack / gybe</b>. Try one gybe now.', ok: b => b.nGybe > 0 },
+  { t: 'Last tool. The grey line is the fastest route on this wind. Press <b>Follow route</b> and the boat steers it for you. Offshore this is how you sail while you rest.', ok: b => b.mode === 'route' },
+  { t: 'Sit back and let her run to the finish. You can speed up time with the buttons under <b>Time</b>.', ok: b => b.done },
+  { t: 'Finished. Next, try <b>Training</b> under Race: the same water with the real wind and tide. If the real wind is light, pick a later <b>Start</b> or the <b>Set breeze</b> weather.', ok: () => false }];
+let coachI = -1, coachAg = false;
+function coachShow() {
+  const on = !!race.guided && coachI >= 0; $('s-coach').style.display = on ? '' : 'none'; if (!on) return;
+  $('coachtext').innerHTML = COACH[coachI].t + (player.aground ? '<br><br><b>You have touched the bottom.</b> Press <b>Tack / gybe</b> to turn back towards deep water. The <b>Depth m</b> tile warns you: turn before it drops below 5.' : ''); $('coachn').textContent = `Step ${coachI + 1} of ${COACH.length}`;
+  $('coachgo').style.display = coachI < COACH.length - 1 ? '' : 'none';
+}
+function coachStart() { coachI = race.guided ? 0 : -1; coachShow(); }
+function coachTick() {
+  if (coachI < 0 || !race.guided) return;
+  if (!!player.aground !== coachAg) { coachAg = !!player.aground; coachShow(); }
+  if (!COACH[coachI].ok(player)) return;
+  const was = coachI;
+  while (coachI < COACH.length - 1 && COACH[coachI].ok(player)) coachI++;      // skip any step already done
+  if (!player.done && was > 0) setSpeed(0);
+  coachShow();
+}
+
 // ---------- Panel ----------
 const deg = v => String(Math.round(norm360(v)) % 360).padStart(3, '0') + '°';
 function hud() {
+  coachTick();
   const b = player, tgt = race.marks[b.leg], brg = bearing(b, tgt);
   const tg = bestSpeed(b.tws, b.twa);
   $('i-tgt').textContent = tg.toFixed(1); $('i-pct').textContent = tg > 0.3 ? Math.round(100 * b.bsp / tg) + '%' : '–';
@@ -865,6 +902,7 @@ function setFollow(f) { view.follow = f; $('follow').classList.toggle('on', f); 
 document.querySelectorAll('#speeds button').forEach(x => x.onclick = () => setSpeed(+x.dataset.s));
 document.querySelectorAll('[data-d]').forEach(x => x.onclick = () => turn(+x.dataset.d));
 document.querySelectorAll('#sails button').forEach(x => x.onclick = () => { player.sailSel = x.dataset.sail; document.querySelectorAll('#sails button').forEach(y => y.classList.toggle('on', y === x)); });
+$('coachgo').onclick = () => setSpeed(60);
 $('m-hdg').onclick = () => setMode('hdg'); $('m-twa').onclick = () => setMode('twa'); $('m-route').onclick = () => setMode('route'); $('tack').onclick = tack;
 for (const k of ['wind', 'tide', 'route']) $('l-' + k).onclick = e => { layers[k] = !layers[k]; e.target.classList.toggle('on', layers[k]); };
 $('l-depth').onclick = e => { const on = !map.hasLayer(lyDepth); on ? lyDepth.addTo(map) : map.removeLayer(lyDepth); e.target.classList.toggle('on', on); };
@@ -899,11 +937,13 @@ async function setRace(id) {
   map.setView([race.start.lat, race.start.lon], race.zoom, { animate: false }); setFollow(true);
   say('Loading weather…');
   const R = race;
-  try { await loadWeather(); } catch (err) { WX.live = false; console.warn(err); }
+  $('wxmode').disabled = $('startoff').disabled = !!race.guided;
+  if (!setWx()) try { await loadWeather(); } catch (err) { WX.live = false; console.warn(err); }
   if (race === R) reset();
 }
 $('race').onchange = e => setRace(e.target.value);
 $('startoff').onchange = reset;
+$('wxmode').onchange = () => setRace(race.id);
 map.on('dragstart', () => setFollow(false));
 map.on('click', e => { setMode('hdg'); player.hdg = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
 map.on('resize', resize);
@@ -941,7 +981,8 @@ window.TH = { fastSpeed, speedTable, setMode, routeMe, get camp() { return camp;
 sim = { t: Date.now(), start: Date.now(), speed: 0 }; player = newBoat(); crew = newCrew(); buildCrewBox(); applyWatch();
 setTcc(); resize(); setFollow(true); say('Loading weather…');
 requestAnimationFrame(t => { last = t; frame(t); });
-loadWeather().catch(err => { WX.live = false; console.warn(err); }).finally(reset);
+let seen = true; try { seen = !!localStorage.getItem('th_seen'); localStorage.setItem('th_seen', '1'); } catch (e) {}
+setRace(seen ? race.id : 'first');
 })();
 
 // Phone: the ▤ button swaps the control panel between small and large.
