@@ -619,18 +619,34 @@ function routeHdg(b, r, twd, tws, c) {
   const cl = Math.cos(b.lat * D2R), open = i => p[i].k + (r.leg0 || 0) <= b.leg;     // only points of the leg being sailed
   while (b.ri < p.length - 1 && open(b.ri + 1)) {
     const a = p[b.ri - 1], c = p[b.ri], lx = (c.lon - a.lon) * cl, ly = c.lat - a.lat, bx = (b.lon - c.lon) * cl, by = b.lat - c.lat, d = distNm(b, c);
-    if (d < 0.15 || (bx * lx + by * ly > 0 && d < Math.max(2, 1.5 * distNm(a, c)))) b.ri++; else break;      // reached it, or sailed just past it
+    const seg = distNm(a, c);
+    // Reached it (near enough for the spacing of the route points: no tacking back to touch one), or sailed just past it.
+    // Or it is close but on the other side of the wind: carry on to the next one, do not tack or gybe back for it.
+    const wrong = d < Math.max(0.5, 0.6 * seg) && norm180(twd - bearing(b, c)) * (b.lastSign || 0) < 0;
+    if (d < clamp(0.3 * seg, 0.15, 1.5) || wrong || (bx * lx + by * ly > 0 && d < Math.max(3, 1.5 * seg))) b.ri++; else break;
   }
   const held = b.ri < p.length - 1 && !open(b.ri + 1) && distNm(b, p[b.ri]) < 0.3;      // at the end of a leg but the mark is not rounded yet
   const tgt = held ? race.marks[b.leg] : p[b.ri], dT = distNm(b, tgt);
-  let h = bearing(b, tgt); const twa = norm180(twd - h), h0 = h;
+  let h = bearing(b, tgt), twa = norm180(twd - h); const h0 = h;
   const sg = b.lastSign || (twa >= 0 ? 1 : -1);
+  // Beating: judge the laylines on a route point up to 10 nm further up the beat, not the next one, so the boards are long ones.
+  // Only inside a lane either side of the route (half the spacing of its points, 0.5 to 2.5 nm), so the boat does not wander off it.
+  if (!held && Math.abs(twa) < 45 && b.ri > 0) {
+    const a0 = p[b.ri - 1], lx = (tgt.lon - a0.lon) * cl * 60, ly = (tgt.lat - a0.lat) * 60, L = Math.hypot(lx, ly) || 1;
+    const xt = Math.abs(((b.lon - a0.lon) * cl * 60 * ly - (b.lat - a0.lat) * 60 * lx) / L);
+    b.lane = xt < clamp(0.5 * L, 0.5, 2.5) * (b.lane ? 1.3 : 0.7);      // some slack either way, so the choice does not flicker at the edge
+    if (b.lane) {
+      let j = b.ri;
+      while (j < p.length - 1 && open(j + 1) && distNm(b, p[j + 1]) < 10 && Math.abs(norm180(twd - bearing(b, p[j + 1]))) < 50) j++;
+      if (j > b.ri) { h = bearing(b, p[j]); twa = norm180(twd - h); }
+    }
+  }
   // Just tacked or gybed: stay on this tack for a spell, as a crew would, in place of flipping at every route point.
   const fresh = sim.t - (b.manT || 0) < (race.training ? 300e3 : 480e3), a = Math.abs(twa);
   // Only when beating or running deep, where the side is a choice. On a reach the other side means the course has changed: follow it.
   if (fresh && twa * sg < 0 && (a < 45 || a > 155) && distNm(b, race.marks[b.leg]) > 1.5) h = norm360(twd - sg * (a < 45 ? 42 : 165));
   else if (Math.abs(twa) < 38) h = norm360(twd - sg * 40);            // beat on the present tack until the point can be laid
-  else if (Math.abs(twa) > 168) h = norm360(twd - sg * 168);     // never dead downwind: stay on the present gybe
+  else if (Math.abs(twa) > 168 || (twa * sg < 0 && a > 158)) h = norm360(twd - sg * 168);     // never dead downwind, and no gybe for a mark a few degrees the other side of it
   // Shoal on the track over the ground (heading plus tide): take the nearest sailable heading with clear water, and hold it a few minutes.
   const stab = speedTable();
   const clear = (x, near, lim) => {
@@ -643,8 +659,10 @@ function routeHdg(b, r, twd, tws, c) {
   if (sim.t < b.avT && !b.aground && clear(b.avH, true)) return b.tryH = b.avH;
   // Boxed in (a narrow bay or a harbour approach): a second pass looks only a cable or two ahead, so the boat can always work its way out.
   // b.aground: the last step was refused (a sliver of shoal between two sample points), so the straight line is not clear whatever the samples say.
-  if (b.aground || !(h === h0 ? clear(h, false, Math.max(0.1, dT + 0.05)) : clear(h))) pass: for (const near of [false, true]) for (const off of near ? [0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180] : [20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180]) {
-    const x = norm360(h + off); if (Math.abs(norm180(twd - x)) >= 38 && !refused(x) && clear(x, near)) { h = x; b.avH = x; b.avT = sim.t + (near ? 60e3 : 240e3); break pass; }
+  if (b.aground || !(h === h0 ? clear(h, false, Math.max(0.1, dT + 0.05)) : clear(h))) pass: for (const side of [true, false]) for (const near of [false, true]) for (const off of near ? [0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180] : [20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180]) {
+    const x = norm360(h + off), xa = norm180(twd - x);
+    if (side && xa * sg < 0) continue;        // first look for a way round that needs no tack or gybe
+    if (Math.abs(xa) >= 38 && !refused(x) && clear(x, near)) { h = x; b.avH = x; b.avT = sim.t + (near ? 60e3 : 240e3); break pass; }
   }
   return b.tryH = h;
 }
