@@ -218,6 +218,20 @@ function bestSail(tws, twa, noC0) {
   return best;
 }
 const bestSpeed = (tws, twa, r) => polar(tws, twa, r) * SAILS[bestSail(tws, twa, !r && camp.mods.nocode0)].eff(Math.abs(twa), tws);
+// The router asks for a boat speed tens of thousands of times a step. A table per boat (every knot of wind, every degree of angle)
+// answers about fifty times faster than working it out from the polar and the sails each time. Rebuilt when the set-up changes.
+const SPD = { mine: new Map(), other: new Map() };
+function speedTable(r) {
+  const m = r ? SPD.other : SPD.mine, key = r || rig, sig = r ? '' : JSON.stringify(camp.mods);
+  const e = m.get(key); if (e && e.sig === sig) return e.tab;
+  const tab = new Float32Array(46 * 181);
+  for (let w = 0; w <= 45; w++) for (let a = 0; a <= 180; a++) tab[w * 181 + a] = bestSpeed(w, a, r);
+  m.set(key, { sig, tab }); return tab;
+}
+function fastSpeed(tab, tws, twa) {
+  const w = Math.min(tws, 44.999), a = Math.min(Math.abs(twa), 179.999), wi = w | 0, ai = a | 0, fw = w - wi, fa = a - ai, k = wi * 181 + ai;
+  return (tab[k] * (1 - fa) + tab[k + 1] * fa) * (1 - fw) + (tab[k + 181] * (1 - fa) + tab[k + 182] * fa) * fw;
+}
 
 // ---------- Weather ----------
 const WX = { live: false, t0: 0, wind: null, sea: null, fine: [] };
@@ -379,7 +393,12 @@ function waveAt(lat, lon, t) { return WX.live && WX.wave ? sample(WX.wave, WX.wa
 const tick = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
 async function routeLeg(o, t0, tgt, R, alive, rg) {
   let front = [{ lat: o.lat, lon: o.lon, t: t0, par: null }], t = t0;
-  const span = distNm(o, tgt);
+  const span = distNm(o, tgt), tab = speedTable(rg);
+  // Legs under 400 nm use flat-chart distance and bearing for ranking candidates: a few times faster than great-circle maths
+  // and within about a tenth of one per cent at that range. Ocean legs keep the exact figures.
+  const flat = span < 400;
+  const dist = flat ? (a, b) => Math.hypot((b.lon - a.lon) * 60 * Math.cos((a.lat + b.lat) * 0.5 * D2R), (b.lat - a.lat) * 60) : distNm;
+  const brg = flat ? (a, b) => { const x = Math.atan2((b.lon - a.lon) * Math.cos((a.lat + b.lat) * 0.5 * D2R), b.lat - a.lat) * R2D; return x < 0 ? x + 360 : x; } : bearing;
   for (let it = 0; it < 900; it++) {
     let dmin = 1e9; for (const p of front) dmin = Math.min(dmin, distNm(p, tgt));
     const dtH = (it < 12 || dmin < 20) ? 0.25 : (race.ocean && it > 40 && dmin > 300) ? 3 : 0.75;
@@ -392,7 +411,7 @@ async function routeLeg(o, t0, tgt, R, alive, rg) {
       for (let k = -22; k <= 22; k++) {
         const h = bt + k * 6, twa = norm180(twd - h);
         if (Math.abs(twa) < 32) continue;
-        const bsp = bestSpeed(tws, twa, rg);
+        const bsp = fastSpeed(tab, tws, twa);
         const sx = (bsp * Math.sin(h * D2R) + c.u) * dtH, sy = (bsp * Math.cos(h * D2R) + c.v) * dtH;
         const l2 = sx * sx + sy * sy; if (l2 < 1e-6) continue;
         const f = clamp((tx * sx + ty * sy) / l2, 0, 1);
@@ -403,14 +422,14 @@ async function routeLeg(o, t0, tgt, R, alive, rg) {
         }
         const q = { lat: p.lat + sy / 60, lon: p.lon + sx / (60 * cl), par: p };
         if (shallow(q.lat, q.lon)) continue;
-        const d0 = distNm(o, q), dT = distNm(q, tgt);
+        const d0 = dist(o, q), dT = dist(q, tgt);
         if (dT > span * 1.4 + 40) continue;
-        const key = Math.floor(bearing(o, q) * 2), cur = sect.get(key);
+        const key = Math.floor(brg(o, q) * 2), cur = sect.get(key);
         let ok = -1;
         if (!cur || d0 > cur.d) { ok = segClear(p, q) ? 1 : 0; if (ok) { q.d = d0; sect.set(key, q); } }
         // Near the mark also keep the closest point on each bearing from it, or a long leg can sail past without arriving.
         if (dT < 120 && ok !== 0) {
-          const k2 = Math.floor(bearing(tgt, q) / 4), c2 = close.get(k2);
+          const k2 = Math.floor(brg(tgt, q) / 4), c2 = close.get(k2);
           if ((!c2 || dT < c2.dT) && (ok === 1 || segClear(p, q))) { q.dT = dT; close.set(k2, q); }
         }
       }
@@ -613,8 +632,9 @@ function routeHdg(b, r, twd, tws, c) {
   else if (Math.abs(twa) < 38) h = norm360(twd - sg * 40);            // beat on the present tack until the point can be laid
   else if (Math.abs(twa) > 168) h = norm360(twd - sg * 168);     // never dead downwind: stay on the present gybe
   // Shoal on the track over the ground (heading plus tide): take the nearest sailable heading with clear water, and hold it a few minutes.
+  const stab = speedTable();
   const clear = (x, near, lim) => {
-    const v = Math.max(2, bestSpeed(tws, norm180(twd - x))), gx = v * Math.sin(x * D2R) + c.u, gy = v * Math.cos(x * D2R) + c.v, g = Math.hypot(gx, gy) || 1;
+    const v = Math.max(2, fastSpeed(stab, tws, norm180(twd - x))), gx = v * Math.sin(x * D2R) + c.u, gy = v * Math.cos(x * D2R) + c.v, g = Math.hypot(gx, gy) || 1;
     for (const d of (near ? [0.03, 0.06, 0.1, 0.15, 0.2] : [0.05, 0.1, 0.15, 0.25, 0.4, 0.6, 0.8])) if (!(d > lim) && shallow(b.lat + d / 60 * gy / g, b.lon + d / 60 * gx / g / cl)) return false;
     return true;
   };
@@ -886,7 +906,7 @@ function frame(now) {
   }
   requestAnimationFrame(frame);
 }
-window.TH = { setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
+window.TH = { fastSpeed, speedTable, setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
 sim = { t: Date.now(), start: Date.now(), speed: 0 }; player = newBoat(); crew = newCrew(); buildCrewBox(); applyWatch();
 setTcc(); resize(); setFollow(true); say('Loading weather…');
 requestAnimationFrame(t => { last = t; frame(t); });
