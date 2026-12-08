@@ -375,9 +375,11 @@ function sample(F, A, lat, lon, t) {
 const inGrid = (g, lat, lon) => lon >= g.w && lon <= g.w + (g.nx - 1) * g.dx && lat >= g.s && lat <= g.s + (g.ny - 1) * g.dy;
 const ended = (F, t) => (t - (F.t0 || WX.t0)) / 3600e3 / F.dt > F.U.length - 1;      // past the end of this forecast
 // Set breeze: a steady 12 kn south-westerly with no tide and flat water. Always used for the guided first sail.
-const setWx = () => race.guided || $('wxmode').value === 'set';
+const BREEZE = { set: [225, 12, 'a steady 12 kn south-westerly'], w20: [270, 20, 'a fresh 20 kn westerly'], e8: [90, 8, 'a light 8 kn easterly'], n15: [0, 15, 'a steady 15 kn northerly'] };
+let breeze = null;      // the set breeze in use, or null for the live forecast; chosen in setRace
+const setWx = () => breeze;
 function windAt(lat, lon, t) {
-  if (setWx()) return { u: 8.49, v: 8.49 };
+  if (breeze) return { u: -breeze[1] * Math.sin(breeze[0] * D2R), v: -breeze[1] * Math.cos(breeze[0] * D2R) };
   if (!WX.live) { // made-up fallback: south-westerly, slowly veering
     const d = (225 + 30 * Math.sin(t / 3600e3 / 18)) * D2R, s = 15 + 4 * Math.sin(t / 3600e3 / 7 + lon);
     return { u: -s * Math.sin(d), v: -s * Math.cos(d) };
@@ -613,7 +615,7 @@ async function reset() {
   if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
   const w00 = windAt(race.start.lat, race.start.lon, now), w0 = Math.hypot(w00.u, w00.v);
   const wEnd = WX.live && !setWx() ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
-  say((setWx() ? 'Set breeze: a steady 12 kn south-westerly, no tide. ' : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
+  say((breeze ? `Set breeze: ${breeze[2]}, no tide. ` : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
     (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
     (w0 < 5 ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
     (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
@@ -639,7 +641,9 @@ function routeHdg(b, r, twd, tws, c) {
     // Reached it (near enough for the spacing of the route points: no tacking back to touch one), or sailed just past it.
     // Or it is close but on the other side of the wind: carry on to the next one, do not tack or gybe back for it.
     const wrong = d < Math.max(0.5, 0.6 * seg) && norm180(twd - bearing(b, c)) * (b.lastSign || 0) < 0;
-    if (d < clamp(0.3 * seg, 0.15, 1.5) || wrong || (bx * lx + by * ly > 0 && d < Math.max(3, 1.5 * seg))) b.ri++; else break;
+    // Skipping a point the boat has not actually reached is only allowed with clear water straight to the next one,
+    // or the boat can be left aiming across a spit or a headland the route went round.
+    if (d < clamp(0.3 * seg, 0.15, 1.5) || ((wrong || (bx * lx + by * ly > 0 && d < Math.max(3, 1.5 * seg))) && segClear(b, p[b.ri + 1]))) b.ri++; else break;
   }
   const held = b.ri < p.length - 1 && !open(b.ri + 1) && distNm(b, p[b.ri]) < 0.3;      // at the end of a leg but the mark is not rounded yet
   const tgt = held ? race.marks[b.leg] : p[b.ri], dT = distNm(b, tgt);
@@ -653,7 +657,7 @@ function routeHdg(b, r, twd, tws, c) {
     b.lane = xt < clamp(0.5 * L, 0.5, 2.5) * (b.lane ? 1.3 : 0.7);      // some slack either way, so the choice does not flicker at the edge
     if (b.lane) {
       let j = b.ri;
-      while (j < p.length - 1 && open(j + 1) && distNm(b, p[j + 1]) < 10 && Math.abs(norm180(twd - bearing(b, p[j + 1]))) < 50) j++;
+      while (j < p.length - 1 && open(j + 1) && distNm(b, p[j + 1]) < 10 && Math.abs(norm180(twd - bearing(b, p[j + 1]))) < 50 && segClear(b, p[j + 1])) j++;
       if (j > b.ri) { h = bearing(b, p[j]); twa = norm180(twd - h); }
     }
   }
@@ -677,7 +681,7 @@ function routeHdg(b, r, twd, tws, c) {
   // b.aground: the last step was refused (a sliver of shoal between two sample points), so the straight line is not clear whatever the samples say.
   if (b.aground || !(h === h0 ? clear(h, false, Math.max(0.1, dT + 0.05)) : clear(h))) pass: for (const side of [true, false]) for (const near of [false, true]) for (const off of near ? [0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180] : [20, -20, 40, -40, 60, -60, 90, -90, 120, -120, 150, -150, 180]) {
     const x = norm360(h + off), xa = norm180(twd - x);
-    if (side && xa * sg < 0) continue;        // first look for a way round that needs no tack or gybe
+    if (side && (xa * sg < 0 || Math.abs(off) > 40)) continue;        // first look for a small turn that needs no tack or gybe; never run back the way she came to save one
     if (Math.abs(xa) >= 38 && !refused(x) && clear(x, near)) { h = x; b.avH = x; b.avT = sim.t + (near ? 60e3 : 240e3); break pass; }
   }
   return b.tryH = h;
@@ -938,6 +942,7 @@ async function setRace(id) {
   say('Loading weather…');
   const R = race;
   $('wxmode').disabled = $('startoff').disabled = !!race.guided;
+  breeze = race.guided ? BREEZE.set : BREEZE[$('wxmode').value] || null;
   if (!setWx()) try { await loadWeather(); } catch (err) { WX.live = false; console.warn(err); }
   if (race === R) reset();
 }
