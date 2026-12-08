@@ -22,13 +22,23 @@ const RACES = {
       { lat: 49.82, lon: -6.50, r: 3, via: true, name: 'Bishop Rock' },     // south-west of the rock: Scillies left to port
       { lat: 49.70, lon: -1.62, r: 0.6, pr: 1, name: 'Finish, Cherbourg' }],
     bounds: [[49.3, -10], [51.9, -1]], wx: WXC.ch,
+    // IRC boats: the seven designs in the game as they raced in 2025 (91 boats), one game boat for every three real ones.
+    // Each design's split between two-handed and crewed is the real one, and each boat's pace comes from the real spread of
+    // finishing times within its design (0.98 for the design's fastest boat). No real boat or owner names are used.
+    // The IMOCA, Class40 and solo entries are illustrative, as before; the real race has no solo class.
     entries: [
       { name: 'IMOCA 1', rig: 'imoca', div: 'double', skill: 0.97 }, { name: 'IMOCA 2', rig: 'imoca', div: 'double', skill: 0.95 },
       { name: 'Class40 1', rig: 'class40', div: 'double', skill: 0.97 }, { name: 'Class40 2', rig: 'class40', div: 'double', skill: 0.95 },
-      { name: 'Crewed 1', rig: 'jpk1080', div: 'crewed', skill: 1.00 }, { name: 'Crewed 2', rig: 'sf3600', div: 'crewed', skill: 0.99 },
-      { name: 'Crewed 3', rig: 'jpk1010', div: 'crewed', skill: 0.99 }, { name: 'Crewed 4', rig: 'sf3200', div: 'crewed', skill: 0.98 },
-      { name: 'Duo 1', rig: 'sf3300', div: 'double', skill: 0.97 }, { name: 'Duo 2', rig: 'jpk1030', div: 'double', skill: 0.96 },
-      { name: 'Duo 3', rig: 'sf3600', div: 'double', skill: 0.95 }, { name: 'Duo 4', rig: 'figaro3', div: 'double', skill: 0.96 },
+      { name: 'Two-handed 1', rig: 'sf3200', div: 'double', skill: 0.975 }, { name: 'Two-handed 2', rig: 'figaro3', div: 'double', skill: 0.971 }, { name: 'Two-handed 3', rig: 'jpk1030', div: 'double', skill: 0.97 },
+      { name: 'Two-handed 4', rig: 'sf3200', div: 'double', skill: 0.963 }, { name: 'Crewed 1', rig: 'jpk1080', div: 'crewed', skill: 0.96 }, { name: 'Crewed 2', rig: 'jpk1030', div: 'crewed', skill: 0.958 },
+      { name: 'Crewed 3', rig: 'sf3200', div: 'crewed', skill: 0.958 }, { name: 'Two-handed 5', rig: 'jpk1010', div: 'double', skill: 0.957 }, { name: 'Crewed 4', rig: 'sf3600', div: 'crewed', skill: 0.956 },
+      { name: 'Two-handed 6', rig: 'sf3300', div: 'double', skill: 0.954 }, { name: 'Two-handed 7', rig: 'sf3600', div: 'double', skill: 0.953 }, { name: 'Two-handed 8', rig: 'jpk1010', div: 'double', skill: 0.953 },
+      { name: 'Crewed 5', rig: 'jpk1010', div: 'crewed', skill: 0.952 }, { name: 'Two-handed 9', rig: 'jpk1010', div: 'double', skill: 0.942 }, { name: 'Two-handed 10', rig: 'jpk1030', div: 'double', skill: 0.936 },
+      { name: 'Crewed 6', rig: 'jpk1010', div: 'crewed', skill: 0.934 }, { name: 'Crewed 7', rig: 'sf3600', div: 'crewed', skill: 0.933 }, { name: 'Two-handed 11', rig: 'jpk1030', div: 'double', skill: 0.928 },
+      { name: 'Crewed 8', rig: 'sf3600', div: 'crewed', skill: 0.922 }, { name: 'Two-handed 12', rig: 'sf3600', div: 'double', skill: 0.915 }, { name: 'Crewed 9', rig: 'sf3300', div: 'crewed', skill: 0.911 },
+      { name: 'Crewed 10', rig: 'sf3600', div: 'crewed', skill: 0.908 }, { name: 'Two-handed 13', rig: 'sf3300', div: 'double', skill: 0.902 }, { name: 'Two-handed 14', rig: 'jpk1010', div: 'double', skill: 0.901 },
+      { name: 'Two-handed 15', rig: 'sf3200', div: 'double', skill: 0.886 }, { name: 'Two-handed 16', rig: 'jpk1080', div: 'double', skill: 0.877 }, { name: 'Crewed 11', rig: 'sf3200', div: 'crewed', skill: 0.873 },
+      { name: 'Two-handed 17', rig: 'sf3300', div: 'double', skill: 0.857 }, { name: 'Crewed 12', rig: 'sf3200', div: 'crewed', skill: 0.829 },
       { name: 'Solo 1', rig: 'figaro3', div: 'solo', skill: 0.93 }, { name: 'Solo 2', rig: 'sf3300', div: 'solo', skill: 0.92 }] },
   rhum: { id: 'rhum', title: 'Saint-Malo → round Guadeloupe → Pointe-à-Pitre, solo.', start: { lat: 48.75, lon: -2.05 }, zoom: 9, sizes: [1], ocean: true,
     marks: [{ lat: 16.45, lon: -61.80, r: 3, pr: 4, name: "Tête à l'Anglais" },
@@ -123,14 +133,15 @@ function segClear(a, b) {
 // Length, beam, draft, displacement and sail areas come from polars.js where a design has public certificates.
 // Everything else here (freeboard, mast height, hull shape factors) is approximate, from memory. up/down scale one shared base polar; tcc values are placeholders.
 // None of this is builder, class or rating-office data.
+// tcc of the seven IRC designs: the median IRC rating of that design in the 2025 Fastnet results (2 to 16 boats each).
 const FLEET = {
-  sf3200: { name: 'Sun Fast 3200', loa: 10.1, beam: 3.48, fb: 1.05, mast: 13.6, boom: 4.3, sprit: 1.3, mastAt: 0.40, maxAt: 0.62, bowPow: 0.62, transom: 0.93, hullDraft: 0.35, foils: 0, maxHeel: 26, hull: 0xf4f4f0, deck: 0xd9dcd6, sail: 0xe9e9e4, kite: 0x1565c0, up: 0.96, down: 0.93, tcc: 1.000 },
-  sf3300: { name: 'Sun Fast 3300', loa: 10.0, beam: 3.40, fb: 1.05, mast: 14.0, boom: 4.4, sprit: 1.6, mastAt: 0.42, maxAt: 0.60, bowPow: 0.50, transom: 0.96, hullDraft: 0.30, foils: 0, maxHeel: 24, hull: 0xf4f4f0, deck: 0xcfd3d6, sail: 0x2b2d30, kite: 0xe53935, up: 1.00, down: 1.00, tcc: 1.025 },
-  sf3600: { name: 'Sun Fast 3600', loa: 10.8, beam: 3.55, fb: 1.10, mast: 15.2, boom: 4.8, sprit: 1.5, mastAt: 0.41, maxAt: 0.62, bowPow: 0.60, transom: 0.94, hullDraft: 0.36, foils: 0, maxHeel: 25, hull: 0xf4f4f0, deck: 0xd9dcd6, sail: 0x2b2d30, kite: 0xfb8c00, up: 1.04, down: 1.02, tcc: 1.040 },
-  jpk1010: { name: 'JPK 1010', loa: 10.0, beam: 3.39, fb: 1.02, mast: 13.8, boom: 4.4, sprit: 1.2, mastAt: 0.40, maxAt: 0.60, bowPow: 0.66, transom: 0.90, hullDraft: 0.36, foils: 0, maxHeel: 26, hull: 0xffffff, deck: 0xe2e2dc, sail: 0xe9e9e4, kite: 0x2e7d32, up: 0.97, down: 0.93, tcc: 1.000 },
-  jpk1030: { name: 'JPK 1030', loa: 10.3, beam: 3.24, fb: 1.02, mast: 14.6, boom: 4.5, sprit: 1.6, mastAt: 0.42, maxAt: 0.60, bowPow: 0.54, transom: 0.95, hullDraft: 0.30, foils: 0, maxHeel: 24, hull: 0xffffff, deck: 0xd5d8da, sail: 0x2b2d30, kite: 0x00897b, up: 1.00, down: 0.98, tcc: 1.030 },
-  jpk1080: { name: 'JPK 1080', loa: 10.8, beam: 3.65, fb: 1.08, mast: 15.0, boom: 4.8, sprit: 1.4, mastAt: 0.41, maxAt: 0.61, bowPow: 0.62, transom: 0.92, hullDraft: 0.36, foils: 0, maxHeel: 25, hull: 0xffffff, deck: 0xe2e2dc, sail: 0xe9e9e4, kite: 0x6a1b9a, up: 1.04, down: 1.00, tcc: 1.045 },
-  figaro3: { name: 'Figaro Bénéteau 3', loa: 9.75, beam: 3.47, fb: 0.98, mast: 14.3, boom: 4.6, sprit: 1.8, mastAt: 0.44, maxAt: 0.60, bowPow: 0.56, transom: 0.96, hullDraft: 0.28, foils: 1.1, maxHeel: 22, hull: 0xf0f3f5, deck: 0xc9ced2, sail: 0x2b2d30, kite: 0xfdd835, up: 1.03, down: 1.10, tcc: 1.085 },
+  sf3200: { name: 'Sun Fast 3200', loa: 10.1, beam: 3.48, fb: 1.05, mast: 13.6, boom: 4.3, sprit: 1.3, mastAt: 0.40, maxAt: 0.62, bowPow: 0.62, transom: 0.93, hullDraft: 0.35, foils: 0, maxHeel: 26, hull: 0xf4f4f0, deck: 0xd9dcd6, sail: 0xe9e9e4, kite: 0x1565c0, up: 0.96, down: 0.93, tcc: 0.997 },
+  sf3300: { name: 'Sun Fast 3300', loa: 10.0, beam: 3.40, fb: 1.05, mast: 14.0, boom: 4.4, sprit: 1.6, mastAt: 0.42, maxAt: 0.60, bowPow: 0.50, transom: 0.96, hullDraft: 0.30, foils: 0, maxHeel: 24, hull: 0xf4f4f0, deck: 0xcfd3d6, sail: 0x2b2d30, kite: 0xe53935, up: 1.00, down: 1.00, tcc: 1.026 },
+  sf3600: { name: 'Sun Fast 3600', loa: 10.8, beam: 3.55, fb: 1.10, mast: 15.2, boom: 4.8, sprit: 1.5, mastAt: 0.41, maxAt: 0.62, bowPow: 0.60, transom: 0.94, hullDraft: 0.36, foils: 0, maxHeel: 25, hull: 0xf4f4f0, deck: 0xd9dcd6, sail: 0x2b2d30, kite: 0xfb8c00, up: 1.04, down: 1.02, tcc: 1.034 },
+  jpk1010: { name: 'JPK 1010', loa: 10.0, beam: 3.39, fb: 1.02, mast: 13.8, boom: 4.4, sprit: 1.2, mastAt: 0.40, maxAt: 0.60, bowPow: 0.66, transom: 0.90, hullDraft: 0.36, foils: 0, maxHeel: 26, hull: 0xffffff, deck: 0xe2e2dc, sail: 0xe9e9e4, kite: 0x2e7d32, up: 0.97, down: 0.93, tcc: 0.994 },
+  jpk1030: { name: 'JPK 1030', loa: 10.3, beam: 3.24, fb: 1.02, mast: 14.6, boom: 4.5, sprit: 1.6, mastAt: 0.42, maxAt: 0.60, bowPow: 0.54, transom: 0.95, hullDraft: 0.30, foils: 0, maxHeel: 24, hull: 0xffffff, deck: 0xd5d8da, sail: 0x2b2d30, kite: 0x00897b, up: 1.00, down: 0.98, tcc: 1.025 },
+  jpk1080: { name: 'JPK 1080', loa: 10.8, beam: 3.65, fb: 1.08, mast: 15.0, boom: 4.8, sprit: 1.4, mastAt: 0.41, maxAt: 0.61, bowPow: 0.62, transom: 0.92, hullDraft: 0.36, foils: 0, maxHeel: 25, hull: 0xffffff, deck: 0xe2e2dc, sail: 0xe9e9e4, kite: 0x6a1b9a, up: 1.04, down: 1.00, tcc: 1.035 },
+  figaro3: { name: 'Figaro Bénéteau 3', loa: 9.75, beam: 3.47, fb: 0.98, mast: 14.3, boom: 4.6, sprit: 1.8, mastAt: 0.44, maxAt: 0.60, bowPow: 0.56, transom: 0.96, hullDraft: 0.28, foils: 1.1, maxHeel: 22, hull: 0xf0f3f5, deck: 0xc9ced2, sail: 0x2b2d30, kite: 0xfdd835, up: 1.03, down: 1.10, tcc: 1.106 },
   imoca: { name: 'IMOCA 60 (foiling)', loa: 18.28, beam: 5.7, fb: 1.35, mast: 27.5, boom: 8.2, sprit: 2.4, mastAt: 0.52, maxAt: 0.62, bowPow: 0.50, transom: 0.97, hullDraft: 0.35, foils: 2.4, maxHeel: 18, hull: 0x15202b, deck: 0x9aa3ab, sail: 0x1b1d20, kite: 0xff5722, up: 1.55, down: 2.00, tcc: 1.650, cls: 'imoca' },
   class40: { name: 'Class40', loa: 12.19, beam: 4.5, fb: 1.15, mast: 19.0, boom: 5.8, sprit: 2.0, mastAt: 0.46, maxAt: 0.64, bowPow: 0.40, transom: 0.97, hullDraft: 0.30, foils: 0, maxHeel: 22, hull: 0xf5f5f5, deck: 0xcfd3d6, sail: 0x2b2d30, kite: 0x00acc1, up: 1.20, down: 1.40, tcc: 1.300, cls: 'class40' },
   // Multihulls are AI-only for now: no 3D model, and their speeds are placeholders scaled from the illustrative table.
