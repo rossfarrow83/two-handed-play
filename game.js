@@ -17,6 +17,7 @@ const MIN_DEPTH = 3;   // metres of charted depth needed to float
 const WXC = window.WXCFG;
 const RACES = {
   fastnet: { id: 'fastnet', title: 'Cowes → Fastnet Rock → Cherbourg.', start: { lat: 50.785, lon: -1.31 }, zoom: 10, sizes: [8, 2, 1], ocean: false, irc: true,
+    past: { t0: Date.UTC(2025, 6, 26, 12), label: '26 July 2025', days: 8 },      // the 2025 race started that day; the hour (midday UTC) is a placeholder
     marks: [{ lat: 51.389, lon: -9.603, r: 1.5, pr: 2, name: 'Fastnet Rock' },
       { lat: 49.82, lon: -6.50, r: 3, via: true, name: 'Bishop Rock' },     // south-west of the rock: Scillies left to port
       { lat: 49.70, lon: -1.62, r: 0.6, pr: 1, name: 'Finish, Cherbourg' }],
@@ -250,7 +251,7 @@ async function fetchPts(base, pts, vars, days, extra) {
   const out = [];
   for (let k = 0; k < pts.length; k += 100) {
     const c = pts.slice(k, k + 100);
-    const url = `${base}?latitude=${c.map(p => p[0]).join(',')}&longitude=${c.map(p => p[1]).join(',')}&hourly=${vars}&forecast_days=${days}&timezone=GMT${extra || ''}`;
+    const url = `${base}?latitude=${c.map(p => p[0]).join(',')}&longitude=${c.map(p => p[1]).join(',')}&hourly=${vars}${days ? '&forecast_days=' + days : ''}&timezone=GMT${extra || ''}`;
     let r;
     for (let tries = 0; ; tries++) {      // the free feed is rate-limited: wait a minute and carry on
       try { r = await tfetch(url, 25000); } catch (e) {
@@ -307,7 +308,23 @@ function toUV(locs, spdKey, dirKey, scale, from, dec) {
 }
 async function loadWeather() {
   const R = race, W = R.wx, key = 'th_wx_v5_' + W.id, thin = (A, n) => n > 1 ? A.filter((_, i) => i % n === 0) : A;
-  WX.live = false;
+  WX.live = false; WX.past = false;
+  // A past race: the wind as it was, from the ERA5 reanalysis through Open-Meteo's archive (free tier: not for commercial use,
+  // like the tide feed). The NOAA archive on the forecast server was tried first and does not match ERA5 for dates more than
+  // a few weeks back, so it is not used. No waves and no tide. Kept in the browser, since it never changes.
+  if (pastOn()) {
+    const P = R.past, pk = 'th_wxp_v2_' + R.id + '_' + P.t0, day = ms => new Date(ms).toISOString().slice(0, 10);
+    try { const c = JSON.parse(localStorage.getItem(pk) || 'null'); if (c && c.wind) { Object.assign(WX, c, { live: true, past: true, from: 'browser cache' }); return 'cached'; } } catch (e) {}
+    say(`Loading the wind of ${P.label}…`);
+    const g = W.wind.g; wxProg.done = 0; wxProg.total = g.nx * g.ny;
+    const locs = await fetchPts('https://archive-api.open-meteo.com/v1/archive', gridPts(g), 'wind_speed_10m,wind_direction_10m', 0, `&wind_speed_unit=kn&start_date=${day(P.t0)}&end_date=${day(P.t0 + P.days * 86400e3)}`);
+    if (race !== R || !pastOn()) return 'stale';
+    const o = toUV(locs, 'wind_speed_10m', 'wind_direction_10m', 1, true, 10), t0 = Date.parse(locs[0].hourly.time[0] + ':00Z');
+    const wx = { t0, wind: { g, dt: 1, t0, U: o.U, V: o.V }, wave: null, sea: null, fine: [] };
+    Object.assign(WX, wx, { live: true, past: true, from: 'archive' });
+    try { localStorage.setItem(pk, JSON.stringify(wx)); } catch (e) {}
+    return 'past';
+  }
   try { for (const k of Object.keys(localStorage)) if (/^th_wx_v[1234]/.test(k)) localStorage.removeItem(k); } catch (e) {}
   // Our own weather server, when the game is served by it: one cached forecast for everyone, no wait and no rate limit.
   try {
@@ -376,6 +393,7 @@ const inGrid = (g, lat, lon) => lon >= g.w && lon <= g.w + (g.nx - 1) * g.dx && 
 const ended = (F, t) => (t - (F.t0 || WX.t0)) / 3600e3 / F.dt > F.U.length - 1;      // past the end of this forecast
 // Set breeze: a steady 12 kn south-westerly with no tide and flat water. Always used for the guided first sail.
 const BREEZE = { set: [225, 12, 'a steady 12 kn south-westerly'], w20: [270, 20, 'a fresh 20 kn westerly'], e8: [90, 8, 'a light 8 kn easterly'], n15: [0, 15, 'a steady 15 kn northerly'] };
+const pastOn = () => !!race.past && !race.guided && $('wxmode').value === 'past';
 let breeze = null;      // the set breeze in use, or null for the live forecast; chosen in setRace
 const setWx = () => breeze;
 function windAt(lat, lon, t) {
@@ -595,12 +613,12 @@ const say = s => $('status').textContent = s;
 function startLabels() {
   [...$('startoff').options].forEach(o => {
     const h = +o.value, w = windAt(race.start.lat, race.start.lon, Date.now() + h * 3600e3);
-    o.textContent = (h ? `In ${h / 24} day${h > 24 ? 's' : ''}` : 'Now') + (WX.live && !setWx() ? `: ${Math.hypot(w.u, w.v).toFixed(0)} kn of wind at the start` : '');
+    o.textContent = (h ? `In ${h / 24} day${h > 24 ? 's' : ''}` : 'Now') + (WX.live && !WX.past && !setWx() ? `: ${Math.hypot(w.u, w.v).toFixed(0)} kn of wind at the start` : '');
   });
 }
 async function reset() {
   startLabels();
-  const my = ++token, off = +$('startoff').value * 3600e3, now = Date.now() + off;
+  const my = ++token, off = +$('startoff').value * 3600e3, past = pastOn() && WX.past ? race.past.t0 : 0, now = past || Date.now() + off;
   sim = { t: now, start: now, speed: 0 };
   player = newBoat(); ghostRoute = null; myRoute = null; fleet = [];
   skill0 = Object.assign({}, camp.skills); buildPrep();
@@ -615,11 +633,11 @@ async function reset() {
   if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
   const w00 = windAt(race.start.lat, race.start.lon, now), w0 = Math.hypot(w00.u, w00.v);
   const wEnd = WX.live && !setWx() ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
-  say((breeze ? `Set breeze: ${breeze[2]}, no tide. ` : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
+  say((breeze ? `Set breeze: ${breeze[2]}, no tide. ` : past ? `Wind of ${race.past.label}, as it was (ERA5 reanalysis). No waves or tide. ` : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
     (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
-    (w0 < 5 ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
+    (w0 < 5 && !past ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
     (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
-  sim.start = sim.t = watch.lastSwap = Date.now() + off; if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
+  sim.start = sim.t = watch.lastSwap = past || Date.now() + off; if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
   setSpeed(race.guided ? 0 : race.training ? 60 : 600); buildFleet(my); coachStart();
 }
 async function routeMe() {
@@ -941,7 +959,9 @@ async function setRace(id) {
   map.setView([race.start.lat, race.start.lon], race.zoom, { animate: false }); setFollow(true);
   say('Loading weather…');
   const R = race;
-  $('wxmode').disabled = $('startoff').disabled = !!race.guided;
+  const po = $('wxmode').querySelector('option[value="past"]'); po.hidden = po.disabled = !race.past;
+  if (race.past) po.textContent = `Race of ${race.past.label}: the wind as it was, no waves or tide`; else if ($('wxmode').value === 'past') $('wxmode').value = 'live';
+  $('wxmode').disabled = !!race.guided; $('startoff').disabled = !!race.guided || $('wxmode').value !== 'live';
   breeze = race.guided ? BREEZE.set : BREEZE[$('wxmode').value] || null;
   if (!setWx()) try { await loadWeather(); } catch (err) { WX.live = false; console.warn(err); }
   if (race === R) reset();
