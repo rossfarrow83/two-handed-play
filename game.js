@@ -159,7 +159,9 @@ const MODS = {
   kite: { name: 'Bigger masthead kite', note: '+3% deeper than 110°', tcc: 0.010 },
   light: { name: 'Stripped interior', note: '+1.5% under 10 kt', tcc: 0.005 },
   nocode0: { name: 'Leave the Code 0 ashore', note: 'no Code 0 on board, lower rating', tcc: -0.006 },
-  pilot: { name: 'Race autopilot', note: 'autopilot steers at 98.5% instead of 97%', tcc: 0 }
+  pilot: { name: 'Race autopilot', note: 'autopilot steers at 98.5% instead of 97%', tcc: 0 },
+  solar: { name: 'Solar panels', note: 'up to 7 A of charge in daylight', tcc: 0 },
+  hydro: { name: 'Hydrogenerator', note: 'charges when sailing above 5 kn, costs 1% of speed', tcc: 0 }
 };
 const SKILLS = { helm: 'Helming', man: 'Manoeuvres', stam: 'Stamina' };
 const newCamp = () => ({ skills: { helm: 40, man: 40, stam: 40 }, mods: {}, hours: 0, sessions: 0 });
@@ -170,7 +172,7 @@ const sk = k => camp.skills[k] / 100;
 function gain(k, pts) { const v = camp.skills[k]; camp.skills[k] = Math.min(100, v + pts * (1 - v / 100) * (race.training ? 4 : 1)); }   // slower as you improve
 function modK(tws, twa) {
   const a = Math.abs(twa), m = camp.mods; let k = 1;
-  if (m.sails) k *= 1.015; if (m.ballast && tws > 12 && a < 110) k *= 1.025; if (m.kite && a >= 110) k *= 1.03; if (m.light && tws < 10) k *= 1.015;
+  if (m.sails) k *= 1.015; if (m.ballast && tws > 12 && a < 110) k *= 1.025; if (m.kite && a >= 110) k *= 1.03; if (m.light && tws < 10) k *= 1.015; if (m.hydro) k *= 0.99;
   return k;
 }
 const modTcc = () => Object.keys(MODS).reduce((t, k) => t + (camp.mods[k] ? MODS[k].tcc : 0), 0);
@@ -446,7 +448,9 @@ function fcWindAt(lat, lon, t) {
   return { u: (w.u * ca - w.v * sa) * k, v: (w.u * sa + w.v * ca) * k };
 }
 function fcGet(quiet) {
+  if (pwr.dead && !quiet) { say('No power: no forecast until the battery is charged.'); return false; }
   const l = fcLatest(sim.t); if (l <= fc.issued && !quiet) return false;
+  if (!quiet) pwr.ah = Math.max(0, pwr.ah - 3);      // the satellite link is hungry
   fc.issued = l; fc.seed = 1 + Math.random() * 1000; fc.n++; nav.dirty = true;
   if (!quiet) { logEv(`Forecast downloaded: ${utc(l).slice(0, 12)} run.`); say(`New forecast on board: the ${utc(l).slice(0, 12)} run. Re-route to use it.`); }
   return true;
@@ -544,7 +548,11 @@ const CREW_NAMES = ['Skipper', 'Co-skipper'];
 let crew = [];
 const watch = { mode: 'A', rotate: 3, lastSwap: 0, helm: 'hand', size: 2, tired: false };
 // Nobody hand-steers to collapse: below 45% the helm hands over to the autopilot, and takes the wheel back above 65%.
-const handNow = () => watch.helm === 'hand' && !watch.tired && !skipBelow();
+// Power: a 200 Ah house battery. With it flat there is no autopilot, no laptop and no plotter until it is back above 10%.
+// Ocean races: solar panels and a hydrogenerator are standard kit, and there is twice the fuel.
+const fit = k => !!camp.mods[k] || !!race.ocean;
+const pwr = { ah: 200, cap: 200, fuel: 30, engine: false, dead: false, load: 0, chg: 0 };
+const handNow = () => ((watch.helm === 'hand' && !watch.tired) || pwr.dead) && !skipBelow();
 const crewed = () => watch.size === 8;
 function newCrew() { return (crewed() ? ['Port watch (4)', 'Starboard watch (4)'] : CREW_NAMES.slice(0, watch.size)).map(n => ({ name: n, energy: 90, up: true, forced: false })); }
 function applyWatch() {
@@ -554,9 +562,9 @@ function applyWatch() {
 function setWatch(m) { watch.mode = m; watch.lastSwap = sim.t; applyWatch(); }
 function crewState() {
   const up = crew.filter(c => c.up);
-  if (!up.length) return { f: 0.92, n: 0, e: 0 };                      // nobody on deck: autopilot alone
+  if (!up.length) return { f: pwr.dead ? 0.55 : 0.92, n: 0, e: 0 };                      // nobody on deck: autopilot alone
   const e = up.reduce((a, c) => a + c.energy, 0) / up.length;
-  let f = handNow() ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2 && !below()) f += 0.02; if (crewed()) f += 0.03; if (skipBelow()) f -= 0.02;       // nobody trimming while the watch is at the laptop      // weight on the rail, constant trimming
+  let f = handNow() ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2 && !below()) f += 0.02; if (crewed()) f += 0.03; if (skipBelow()) f -= pwr.dead ? 0.4 : 0.02;       // nobody trimming while the watch is at the laptop      // weight on the rail, constant trimming
   f *= e > 60 ? 1 : e > 20 ? 0.90 + 0.10 * (e - 20) / 40 : 0.80 + 0.10 * e / 20;
   return { f, n: up.length, e };
 }
@@ -586,7 +594,7 @@ function crewStep(dt) {
     if (c.up) {
       c.energy -= (i === helm ? 6 : 2.5) * rough * h * (crewed() ? 0.5 : 1) * (1.2 - 0.4 * sk('stam'));
       if (c.energy <= 0) { c.energy = 0; c.forced = true; c.up = false; say(`${c.name} is exhausted and out cold. The boat is short-handed until they recover.`); }
-    } else if (i === 0 && below()) c.energy = Math.max(0, c.energy - 1 * h);      // off watch but at the laptop: awake, not resting
+    } else if ((i === 0 && below()) || (player.repair && i === player.repair.who)) c.energy = Math.max(0, c.energy - 1 * h);      // off watch but at the laptop: awake, not resting
     else c.energy = Math.min(100, c.energy + rest * h);
   });
 }
@@ -653,7 +661,8 @@ let player, sim, ghostRoute = null, myRoute = null, token = 0, skill0 = Object.a
 function newBoat() {
   return { lat: race.start.lat, lon: race.start.lon, hdg: 250, mode: 'hdg', twaLock: 45, sail: 'jib', sailSel: 'auto', lastSign: 0,
     penUntil: 0, penFactor: 1, bsp: 0, sog: 0, cog: 0, twa: 0, tws: 0, twd: 0, cur: 0, set: 0, log: 0, track: [], lastTrack: 0,
-    aground: false, leg: 0, done: false, finishT: 0, nTack: 0, nGybe: 0, nSail: 0, polSum: 0, polT: 0 };
+    aground: false, leg: 0, done: false, finishT: 0, nTack: 0, nGybe: 0, nSail: 0, polSum: 0, polT: 0,
+    reef: 0, reefSel: 'auto', nReef: 0, cond: { main: 100, jib: 100, c0: 100, a2: 100 }, repair: null };
 }
 const say = s => $('status').textContent = s;
 // Start-time choices, each labelled with the forecast wind at the start line at that time.
@@ -674,6 +683,8 @@ async function reset() {
   $('i-course').textContent = race.title;
   const sp = rig.spec, kite = sp && (sp.asym || sp.sym);
   $('i-pol').textContent = rig.pol ? `Polar and dimensions: median of ${rig.poln} public ORC certificates for this design.` + (sp ? ` Length ${sp.loa} m, beam ${sp.beam} m, draft ${sp.draft} m, ${Math.round(sp.dspl).toLocaleString('en-GB')} kg sailing. Main ${sp.main} m², jib ${sp.jib} m²${kite ? ', largest kite ' + kite + ' m²' : ''}.` : '') : 'Polar and dimensions: illustrative placeholders, no public measured data for this design.';
+  Object.assign(pwr, { ah: pwr.cap, fuel: race.ocean ? 60 : 30, engine: false, dead: false }); Object.assign(al, { fcRun: 0, diffT: 0, diffAt: -1e15, reefT: 0, reefAt: -1e15, low: false });
+  document.querySelectorAll('#reefs button').forEach(x => x.classList.toggle('on', x.dataset.r === 'auto')); document.querySelectorAll('#sails button').forEach(x => x.classList.toggle('on', x.dataset.sail === 'auto'));
   nav.fast = nav.safe = null; plan.seq = []; plan.edit = false; planUi(); logb.length = 0; nav.lastLog = now; $('fch').value = 0; nav.h = 0;
   fc.issued = 0; fc.n = 0; { const t = sim.t; fc.issued = fcLatest(t); fc.seed = 1 + Math.random() * 1000; }
   const r = await routeVia(race.start, now, legsFrom(player), () => my === token, say);
@@ -689,12 +700,13 @@ async function reset() {
     (fr ? `Your router's route on the forecast on board: ${hms(fr.eta - now)}, the orange dashed line. Forecasts are wrong in places: download new ones at the laptop and route again.` : r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
     (w0 < 5 && !past ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
     (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
-  sim.start = sim.t = watch.lastSwap = past || Date.now() + off; { const sh = sim.t - now; for (const q of [r, fr]) if (q) { q.pts.forEach(p => p.t += sh); q.eta += sh; if (q.made) q.made += sh; } fc.issued = fcLatest(sim.t); nav.lastLog = sim.t; }
+  sim.start = sim.t = watch.lastSwap = past || Date.now() + off; { const sh = sim.t - now; for (const q of [r, fr]) if (q) { q.pts.forEach(p => p.t += sh); q.eta += sh; if (q.made) q.made += sh; } fc.issued = al.fcRun = fcLatest(sim.t); nav.lastLog = sim.t; }
   planReset(); logEv('Start.'); nav.dirty = true;
   setSpeed(0); if (!race.guided) $('status').textContent += ' Paused at the start line: pick a speed under Time to go.'; buildFleet(my); coachStart();
 }
 async function routeMe(kind) {
   kind = kind === 'safe' ? 'safe' : 'fast';
+  if (pwr.dead) return say('No power: the laptop is off until the battery is charged.');
   const my = token, b = player, wasSpeed = sim.speed; setSpeed(0);
   const lim = kind === 'safe' ? { w: +$('lw').value || 99, h: +$('lh').value || 99, d: +$('ld').value || 0 } : null;
   const r = await routeVia(b, sim.t, legsFrom(b), () => my === token, say, null, fcWindAt, lim);
@@ -706,7 +718,7 @@ async function routeMe(kind) {
   if (go) myRoute = r;
   say(r ? `Route ${kind === 'safe' ? 'within your limits' : 'on the forecast on board'}: ${hms(r.eta - sim.t)} to the finish.` + (go ? ' Sent to the autopilot.' : ' Press Sail it in the Route table to use it.') : kind === 'safe' ? 'No route within those limits. Relax a limit and try again.' : 'No route found from here.');
   if (r) logEv(`Routed (${kind === 'safe' ? 'within limits' : 'fastest'}): ${hms(r.eta - sim.t)} to the finish.`);
-  setSpeed(wasSpeed || 600);
+  setSpeed(wasSpeed);      // stays paused if it was paused
 }
 // Follow-route steering: aim at the next point of the orange route (or the grey one if none), never closer than 40° to the wind.
 function routeHdg(b, r, twd, tws, c) {
@@ -763,9 +775,94 @@ function routeHdg(b, r, twd, tws, c) {
   }
   return b.tryH = h;
 }
+// ---------- Reefs, wear and damage (all figures are first guesses) ----------
+// The polar assumes the right amount of sail. Reefs needed: one from 19 kn of true wind, two from 25, three from 32;
+// five knots later with the wind aft of 110°. Too much sail up is slower, wears the sail and tires the crew; too little is slower still.
+const reefNeed = (tws, twa) => { const s = tws - (Math.abs(twa) > 110 ? 5 : 0); return s < 19 ? 0 : s < 25 ? 1 : s < 32 ? 2 : 3; };
+function reefFactor(b, tws, twa) { const d = b.reef - reefNeed(tws, twa); return d > 0 ? 1 - 0.07 * d : d < 0 ? 1 + 0.04 * d : 1; }
+const condF = b => (0.88 + 0.12 * b.cond[b.sail] / 100) * (0.9 + 0.1 * b.cond.main / 100);
+const SNAME = { main: 'Mainsail', jib: 'Jib', c0: 'Code 0', a2: 'A2 kite' };
+// Best sail still on board and in one piece. A prudent crew (auto) also keeps the kite in its bag above 25 kn and the Code 0 above 21.
+function bestAvail(b, tws, twa, noC0, prudent) {
+  let best = 'jib', be = 0;
+  for (const k in SAILS) {
+    if ((noC0 && k === 'c0') || b.cond[k] <= 0 || (prudent && ((k === 'a2' && tws > 25) || (k === 'c0' && tws > 21)))) continue;
+    const e = SAILS[k].eff(Math.abs(twa), tws) * (0.88 + 0.12 * b.cond[k] / 100); if (e > be + 1e-6) { be = e; best = k; }
+  }
+  return best;
+}
+function reefStep(b, tws, twa, cs, slow, manF) {
+  const need = reefNeed(tws, twa); let want = b.reef;
+  if (b.reefSel !== 'auto') want = +b.reefSel;
+  else if (need > b.reef) want = need;                                   // reef early
+  else if (need < b.reef && reefNeed(tws + 3, twa) < b.reef) want = reefNeed(tws + 3, twa);      // shake out late
+  const asleep = cs.n === 0, wake = asleep && b.reefSel === 'auto' && want > b.reef ? crew.find(c => !c.forced) : null;      // a sleeping crew is woken to reef, never to shake one out
+  if (want === b.reef || (asleep && !wake)) { b.reefW = null; return; }
+  if (b.reefSel === 'auto') { if (b.reefW !== want) { b.reefW = want; b.reefWT = sim.t; } if (sim.t - b.reefWT < 300e3) return; }      // five minutes of it first
+  if (sim.t < b.penUntil) return;                                         // one job at a time
+  const steps = Math.abs(want - b.reef), secs = 200 * steps * (cs.n === 2 ? 1 : 1.5) * slow * (crewed() ? 0.6 : 1) * manF;
+  logEv(want > b.reef ? `Reefed: ${want} reef${want > 1 ? 's' : ''} in, ${tws.toFixed(0)} kn.` : want ? `Shook out to ${want} reef${want > 1 ? 's' : ''}.` : 'Reefs shaken out: full main.');
+  b.reef = want; b.nReef++; b.reefW = null; b.penUntil = sim.t + secs * 1000; b.penFactor = 0.8; crewCost(1.5 * steps); if (wake) wake.energy = Math.max(0, wake.energy - 3 * steps); gain('man', 0.5);
+}
+function wearStep(b, tws, twa, dt, cs) {
+  const h = dt / 3600, c = b.cond, k = b.sail, over = Math.max(0, reefNeed(tws, twa) - b.reef);
+  c.main = Math.max(20, c.main - (0.04 + 1.5 * over * over) * h);
+  const lim = k === 'a2' ? 24 : k === 'c0' ? 20 : 30, ex = Math.max(0, tws - lim);
+  c[k] = Math.max(k === 'jib' ? 20 : 0, c[k] - (0.05 + (k === 'a2' ? 0.15 : k === 'c0' ? 0.2 : 0.05) * ex * ex) * h);
+  if (over) crewCost(1.2 * over * h);                                    // hanging on, fighting the helm
+  // Flying a light sail far above its range: it can go in one bang.
+  const far = k === 'a2' ? tws - 27 : k === 'c0' ? tws - 23 : 0;
+  if (far > 0 && Math.random() < Math.min(0.9, 0.08 * far * far) * h) {
+    c[k] = Math.max(0, c[k] - 60); crewCost(4);
+    alertNav(c[k] > 0 ? `Bang: the ${SNAME[k]} has torn in ${tws.toFixed(0)} kn. It can still fly, badly. Repair it when you can.` : `The ${SNAME[k]} has blown apart in ${tws.toFixed(0)} kn. It is gone for this race.`);
+  }
+  if (c[k] <= 0 && k !== 'jib') { b.sail = 'jib'; b.sailT = sim.t; b.penUntil = sim.t + 300e3; b.penFactor = 0.6; }      // getting the wreckage down
+  if (b.repair && sim.t >= b.repair.until) { const r = b.repair; b.repair = null; c[r.k] = Math.min(80, c[r.k] + 40); alertNav(`${SNAME[r.k]} repaired: back to ${c[r.k].toFixed(0)}%.`, true); }
+}
+// Two hours with needle and sticky-back for one person, who is not resting while they do it.
+function repairSail(k) {
+  const b = player; if (b.repair || b.cond[k] <= 0 || b.cond[k] >= 80 || (k === b.sail && k !== 'main')) return;
+  let who = crew.findIndex(c => !c.up && !c.forced); if (who < 0) who = crew.findIndex(c => !c.forced); if (who < 0) return say('Nobody is fit to do the repair.');
+  b.repair = { k, until: sim.t + 2 * 3600e3, who }; logEv(`${crew[who].name} started repairing the ${SNAME[k]}.`); say(`${crew[who].name} is repairing the ${SNAME[k]}: two hours, and no rest while it is done.`);
+}
+// ---------- Power ----------
+// Loads: instruments 1.5 A, navigation lights 1.2 A at night, autopilot 3.5 A and more in a seaway, laptop 2.5 A while you are below.
+// Charge: engine 35 A for a litre of fuel an hour, solar panels and a hydrogenerator if fitted.
+function powerStep(dt) {
+  if (race.guided) return;
+  const h = dt / 3600, b = player, hr = (new Date(sim.t).getUTCHours() + new Date(sim.t).getUTCMinutes() / 60 + b.lon / 15 + 24) % 24, sun = Math.max(0, Math.sin((hr - 6) / 12 * Math.PI));
+  const pilot = !pwr.dead && !handNow();
+  pwr.load = 1.5 + (sun <= 0 ? 1.2 : 0) + (pilot ? 3.5 * (1 + waveAt(b.lat, b.lon, sim.t) / 4) : 0) + (below() && !pwr.dead ? 2.5 : 0);
+  if ($('engauto').checked && !pwr.engine && pwr.ah < 0.3 * pwr.cap && pwr.fuel > 0) { pwr.engine = true; logEv('Engine on to charge the battery.'); }
+  if (pwr.engine && (pwr.fuel <= 0 || pwr.ah >= ($('engauto').checked ? 0.85 : 0.99) * pwr.cap)) { pwr.engine = false; logEv(pwr.fuel <= 0 ? 'Out of fuel: engine stopped.' : 'Battery charged: engine off.'); }
+  if (pwr.engine) pwr.fuel = Math.max(0, pwr.fuel - 1 * h);
+  pwr.chg = (pwr.engine ? 35 : 0) + (fit('solar') ? 7 * sun : 0) + (fit('hydro') ? clamp((b.bsp - 4) * 3, 0, 18) : 0);
+  pwr.ah = clamp(pwr.ah + (pwr.chg - pwr.load) * h, 0, pwr.cap);
+  if (!pwr.dead && pwr.ah <= 0) { pwr.dead = true; alertNav('The battery is flat. No autopilot, no laptop, no plotter: someone must steer by hand until it is charged.'); }
+  else if (pwr.dead && pwr.ah > 0.1 * pwr.cap) { pwr.dead = false; alertNav('Power is back: autopilot and electronics on.', true); }
+}
+// ---------- Things that need a decision ----------
+const al = { fcRun: 0, diffT: 0, diffAt: -1e15, reefT: 0, reefAt: -1e15, low: false };
+function alertNav(txt, soft) { say(txt); logEv(txt); if (!soft && $('alpause').checked && sim.speed > 0 && !player.done) setSpeed(0); }
+function alertStep(dt) {
+  if (race.guided || player.done) return; const b = player;
+  if (fcOn()) {
+    const l = fcLatest(sim.t); if (l > fc.issued && l > al.fcRun) { al.fcRun = l; alertNav('A new forecast is ready. Go below to download it and check your route.'); }
+    const w = fcWindAt(b.lat, b.lon, sim.t), fs = Math.hypot(w.u, w.v), fd = norm360(Math.atan2(-w.u, -w.v) * R2D);
+    const off = Math.abs(fs - b.tws) > 6 || (b.tws > 6 && Math.abs(norm180(fd - b.twd)) > 30);
+    al.diffT = off ? al.diffT + dt : 0;
+    if (al.diffT > 1800 && sim.t - al.diffAt > 6 * 3600e3) { al.diffAt = sim.t; al.diffT = 0; alertNav(`The wind is not what your forecast said: ${deg(b.twd)} ${b.tws.toFixed(0)} kn here, forecast ${deg(fd)} ${fs.toFixed(0)} kn. Your route may no longer be the best one.`); }
+  }
+  const under = b.reefSel !== 'auto' && reefNeed(b.tws, b.twa) > b.reef;
+  al.reefT = under ? al.reefT + dt : 0;
+  if (al.reefT > 600 && sim.t - al.reefAt > 2 * 3600e3) { al.reefAt = sim.t; alertNav(`Too much sail up for ${b.tws.toFixed(0)} kn: the boat is slower, the main is wearing and the crew is tiring. Reef.`); }
+  const lowNow = pwr.ah < 0.25 * pwr.cap;
+  if (lowNow && !al.low && !pwr.engine) alertNav(`Battery at ${(100 * pwr.ah / pwr.cap).toFixed(0)}%. Charge it, or steer by hand to save power.`);
+  al.low = lowNow || (al.low && pwr.ah < 0.4 * pwr.cap);
+}
 // Automatic sail choice only changes when the better sail is worth at least 6%, so the crew is not worn out by marginal changes.
 function autoSail(b, tws, twa, noC0) {
-  const best = bestSail(tws, twa, noC0), a = Math.abs(twa);
+  const best = bestAvail(b, tws, twa, noC0, true), a = Math.abs(twa);
   if (best === b.sail || (noC0 && b.sail === 'c0')) return best;
   const need = sim.t - (b.sailT || 0) < 1200e3 ? 1.15 : 1.06;      // within 20 minutes of the last change it has to be worth 15%
   if (!(SAILS[best].eff(a, tws) > SAILS[b.sail].eff(a, tws) * need) || sim.t < (b.avT || 0)) { b.wantS = null; return b.sail; }   // and never for a short dodge round a shoal
@@ -781,13 +878,15 @@ function physics(b, dt) {
   const twa = norm180(twd - b.hdg);
   const cs = crewState(), slow = cs.e < 60 ? 1 + (60 - cs.e) / 60 : 1;
   const noC0 = !!camp.mods.nocode0, manF = 1.25 - 0.5 * sk('man');
-  const want = cs.n === 0 ? b.sail : (b.sailSel === 'auto' || (noC0 && b.sailSel === 'c0') ? autoSail(b, tws, twa, noC0) : b.sailSel);   // no sail changes with nobody on deck
+  let want = cs.n === 0 ? b.sail : (b.sailSel === 'auto' || (noC0 && b.sailSel === 'c0') || b.cond[b.sailSel] <= 0 ? autoSail(b, tws, twa, noC0) : b.sailSel);
+  if (b.cond[want] <= 0) want = 'jib';   // no sail changes with nobody on deck
   if (want !== b.sail) {
     let secs = 240 * (cs.n === 2 ? 1 : 1.6) * slow * (crewed() ? 0.6 : 1) * manF;
     if (b.log > 0) { b.nSail++; gain('man', 0.8); }
     if (cs.e < 25 && Math.random() < 0.4 - 0.3 * sk('man')) { secs *= 2; say('Tired hands: the sail change went wrong and took twice as long.'); }
     b.sail = want; b.sailT = sim.t; b.penUntil = sim.t + secs * 1000; b.penFactor = 0.7; crewCost(1.5);
   }
+  reefStep(b, tws, twa, cs, slow, manF); wearStep(b, tws, twa, dt, cs);
   const sign = Math.sign(twa);
   if (b.lastSign && sign && sign !== b.lastSign) {
     const tack = Math.abs(twa) < 90, secs = (tack ? 60 : 45) * (cs.n === 2 ? 1 : 1.3) * slow * (crewed() ? 0.7 : 1) * manF;
@@ -796,7 +895,7 @@ function physics(b, dt) {
   }
   if (sign) b.lastSign = sign;
   if (sim.t >= b.penUntil) b.penFactor = 1;
-  let bsp = polar(tws, twa) * SAILS[b.sail].eff(Math.abs(twa), tws) * b.penFactor * cs.f;
+  let bsp = polar(tws, twa) * SAILS[b.sail].eff(Math.abs(twa), tws) * b.penFactor * cs.f * reefFactor(b, tws, twa) * condF(b);
   const tgtSpd = bestSpeed(tws, twa); if (tgtSpd > 0.5) { b.polSum += Math.min(1.1, bsp / tgtSpd) * dt; b.polT += dt; }
   const gu = bsp * Math.sin(b.hdg * D2R) + c.u, gv = bsp * Math.cos(b.hdg * D2R) + c.v;
   const nlat = b.lat + gv * dt / 3600 / 60, nlon = b.lon + gu * dt / 3600 / (60 * Math.cos(b.lat * D2R));
@@ -811,7 +910,7 @@ function physics(b, dt) {
 function stepAll(dt) {
   sim.t += dt * 1000;
   if (player.done) return;
-  crewStep(dt); physics(player, dt); navStep();
+  crewStep(dt); physics(player, dt); navStep(); powerStep(dt); alertStep(dt);
   const M = race.marks, m = M[player.leg], d = distNm(player, m);
   if (player.leg === M.length - 1) { if (d < m.pr) { player.done = true; player.finishT = sim.t; finish(); } }
   else if (m.via ? (d < m.r || distNm(player, M[player.leg + 1]) < distNm(m, M[player.leg + 1])) : d < m.pr) { player.leg++; logEv(`${m.name} rounded.`); planTrim(); }
@@ -963,7 +1062,7 @@ function hud() {
     const bar = $('cb' + i); bar.style.width = c.energy + '%'; bar.style.background = c.energy > 60 ? '#51cf66' : c.energy > 25 ? '#fcc419' : '#ff6b6b';
   });
   $('i-crew').textContent = `Boat is sailing at ${(cs.f * 100).toFixed(0)}% of its polar` + (cs.n === 0 ? ': nobody on deck, autopilot only, no sail changes.' : cs.n === 2 ? ', both on deck.' : handNow() ? ', one hand steering.' : ', one on watch with the autopilot.') + (skipBelow() ? ' The watch is below at the laptop: nobody is trimming.' : '');
-  if (hud.n % 20 === 1) navHud();
+  if (hud.n % 20 === 1) { navHud(); sysHud(); }
   $('clock').textContent = new Date(sim.t).toUTCString().slice(5, 22) + ' UTC';
   const m = $('msg'); m.style.display = b.aground ? 'block' : 'none';
   if (b.aground) m.textContent = depthAt(b.lat, b.lon) < 0 ? 'Edge of the chart. Turn back.' : 'Aground: under 3 m ahead. Steer for deeper water.';
@@ -1043,7 +1142,7 @@ window.addEventListener('keydown', e => {
 window.addEventListener('resize', resize);
 
 // ---------- Navigation station (the laptop below) ----------
-const VERSION = 'Prototype 0.6, December 2026';
+const VERSION = 'Prototype 0.7, December 2026';
 const KCOL = { fast: '#e8590c', safe: '#9c36b5', plan: '#1c7ed6' }, KNAME = { fast: 'Router: fastest', safe: 'Router: within limits', plan: 'My own route' };
 const nav = { h: 0, fast: null, safe: null, tab: 'wx', dirty: true, lastLog: 0 };
 const plan = { seq: [], edit: false, markers: [] };
@@ -1224,6 +1323,7 @@ function plotShow(on) {
 }
 function plotTick(now) {
   if (!plot.on || !plot.m || now - plot.last < 500) return; plot.last = now;
+  $('plotmap').style.visibility = pwr.dead ? 'hidden' : ''; if (pwr.dead) { $('plotbar').textContent = 'No power'; return; }
   const b = player, m = plot.m, r = plotRoute(), act = myRoute || (realOn() ? null : ghostRoute);
   m.setView([b.lat, b.lon], plot.z, { animate: false });
   plot.boat.setLatLng([b.lat, b.lon]); const ic = plot.boat.getElement(); if (ic) ic.firstChild.style.transform = `rotate(${b.hdg}deg)`;
@@ -1245,6 +1345,41 @@ function plotTick(now) {
 $('p-in').onclick = () => { plot.z = Math.min(16, plot.z + 1); plot.last = 0; }; $('p-out').onclick = () => { plot.z = Math.max(5, plot.z - 1); plot.last = 0; };
 $('p-big').onclick = () => { $('plot').classList.toggle('big'); setTimeout(() => { plot.m && plot.m.invalidateSize(); plot.last = 0; }, 50); };
 $('p-skip').onclick = () => { const r = plotRoute(), b = player; if (r && b.ri < r.pts.length - 1 && r.pts[b.ri + 1].k + (r.leg0 || 0) <= b.leg) { b.ri++; plot.last = 0; } };
+
+// ---------- Sails, power and the pre-start plan in the panel ----------
+let condKey = '', briefKey = '';
+function sysHud() {
+  const b = player, need = reefNeed(b.tws, b.twa), d = b.reef - need;
+  $('i-reef').textContent = `${b.reef ? b.reef + ' reef' + (b.reef > 1 ? 's' : '') + ' in' : 'Full main'}. ` + (d < 0 ? `Too much sail for ${b.tws.toFixed(0)} kn: ${-4 * d}% slower, wearing the main and the crew.` : d > 0 ? `Under-canvassed: ${7 * d}% slower. Shake a reef out.` : 'Right for this wind.') + (b.reefSel === 'auto' ? ' The crew reefs when it is needed.' : '');
+  const key = ['main', 'jib', 'c0', 'a2'].map(k => Math.round(b.cond[k])).join() + (b.repair ? b.repair.k : '') + b.sail + !!camp.mods.nocode0;
+  if (key !== condKey) {
+    condKey = key;
+    $('sailcond').innerHTML = ['main', 'jib', 'c0', 'a2'].filter(k => !(k === 'c0' && camp.mods.nocode0)).map(k => { const v = b.cond[k], rep = b.repair && b.repair.k === k;
+      return `<div><b>${SNAME[k]}</b><div class="bar"><i style="width:${v}%;background:${v > 70 ? '#51cf66' : v > 35 ? '#fcc419' : '#ff6b6b'}"></i></div><span>${v <= 0 ? 'lost' : v.toFixed(0) + '%'}</span>${rep ? '<span style="width:auto">repairing</span>' : v > 0 && v < 80 && !b.repair && (k === 'main' || k !== b.sail) ? `<button data-rep="${k}">Repair</button>` : ''}</div>`; }).join('');
+    $('sailcond').querySelectorAll('button').forEach(x => x.onclick = () => { repairSail(x.dataset.rep); condKey = ''; });
+  }
+  const pc = 100 * pwr.ah / pwr.cap, net = pwr.chg - pwr.load, bar = $('pw-b');
+  $('pw-t').textContent = `${pc.toFixed(0)}% · ${pwr.ah.toFixed(0)} Ah`; bar.style.width = pc + '%'; bar.style.background = pc > 50 ? '#51cf66' : pc > 25 ? '#fcc419' : '#ff6b6b';
+  $('eng').textContent = pwr.engine ? 'Stop the engine' : 'Run engine to charge'; $('eng').classList.toggle('on', pwr.engine);
+  $('i-pw').textContent = race.guided ? 'Power is not counted on the guided sail.' : `Using ${pwr.load.toFixed(1)} A, charging ${pwr.chg.toFixed(1)} A: ` + (net >= 0 ? 'gaining.' : pwr.ah > 0 ? `${(pwr.ah / -net).toFixed(0)} h to flat at this rate.` : 'flat.') + ` Fuel ${pwr.fuel.toFixed(0)} L. The autopilot is the big load: hand steering saves it.` + (fit('solar') || fit('hydro') ? '' : ' No solar or hydrogenerator fitted (see Preparation).');
+  // Before the start: the plan, as it stands.
+  const pre = !race.guided && !b.done && sim.t === sim.start && !!ghostRoute; $('s-brief').style.display = pre ? '' : 'none';
+  if (pre) {
+    const r = myRoute || (realOn() ? null : ghostRoute), st = r ? routeStats(r) : null, w = fcWindAt(b.lat, b.lon, sim.t), ws = Math.hypot(w.u, w.v);
+    const html = `<div><b>1 Weather.</b> ${fcOn() ? `Forecast on board: the ${utc(fc.issued).slice(0, 12)} run.` : breeze ? 'Set breeze.' : 'Perfect forecast (relaxed).'} At the start ${deg(Math.atan2(-w.u, -w.v) * R2D)} ${ws.toFixed(0)} kn${st ? `, up to ${st.mw.toFixed(0)} kn on your route` : ''}.</div>` +
+      `<div><b>2 Route.</b> ${r ? `${KNAME[r.kind] || 'Best route'}: ${st.d.toFixed(0)} nm, finish ${utc(r.eta).slice(0, 12)}, ${st.beat.toFixed(0)} h of it upwind.` : 'None yet.'} Compare others or draw your own at the laptop.</div>` +
+      `<div><b>3 Sails.</b> Sail choice ${b.sailSel === 'auto' ? 'automatic' : 'by hand'}, reefing ${b.reefSel === 'auto' ? 'automatic' : 'by hand'}.${st && st.mw >= 19 ? ` Expect to reef: ${st.mw.toFixed(0)} kn is forecast.` : ''}${st && st.mw > 26 ? ' Too much for the kite at times.' : ''}</div>` +
+      `<div><b>4 Watches.</b> ${watch.size === 8 ? 'Two watches of four' : watch.size === 2 ? 'Two of you' : 'Solo'}, ${watch.rotate ? 'swapping every ' + watch.rotate + ' h' : 'no rota'}, ${watch.helm === 'hand' ? 'hand steering' : 'autopilot'}.</div>` +
+      `<div><b>5 Power.</b> Battery ${pc.toFixed(0)}%, fuel ${pwr.fuel.toFixed(0)} L, ${fit('solar') || fit('hydro') ? [fit('solar') && 'solar', fit('hydro') && 'hydrogenerator'].filter(Boolean).join(' and ') + ' fitted' : 'engine charging only'}${$('engauto').checked ? ', charging automatically' : ''}.</div>` +
+      `<div style="color:var(--dim)">During the race a new forecast arrives every six hours. Each time: go below, download it, route again, and change the plan if it has changed.</div>`;
+    if (html !== briefKey) { briefKey = html; $('brieftext').innerHTML = html; }
+  }
+}
+document.querySelectorAll('#reefs button').forEach(x => x.onclick = () => { player.reefSel = x.dataset.r; document.querySelectorAll('#reefs button').forEach(y => y.classList.toggle('on', y === x)); });
+$('eng').onclick = () => { if (!pwr.engine && pwr.fuel <= 0) return say('No fuel left.'); pwr.engine = !pwr.engine; logEv(pwr.engine ? 'Engine on to charge the battery.' : 'Engine off.'); sysHud(); };
+$('brieflap').onclick = () => { setView('chart'); document.querySelector('#navtabs [data-t=rt]').click(); $('s-nav').scrollIntoView({ block: 'start' }); };
+$('briefgo').onclick = () => setSpeed(race.training ? 60 : 600);
+$('fcgo').onclick = async () => { fcGet(); await routeMe(myRoute && myRoute.kind === 'safe' ? 'safe' : 'fast'); navHud(); };
 
 // ---------- Welcome and feedback ----------
 $('ver').textContent = VERSION + '.';
@@ -1284,7 +1419,7 @@ function frame(now) {
   }
   requestAnimationFrame(frame);
 }
-window.TH = { segClear, fc, fcGet, fcWindAt, nav, plan, planRoute, planAdd, realOn, get myRoute() { return myRoute; }, fastSpeed, speedTable, setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
+window.TH = { hud, sysHud, navHud, pwr, repairSail, reefNeed, segClear, fc, fcGet, fcWindAt, nav, plan, planRoute, planAdd, realOn, get myRoute() { return myRoute; }, fastSpeed, speedTable, setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
 sim = { t: Date.now(), start: Date.now(), speed: 0 }; player = newBoat(); crew = newCrew(); buildCrewBox(); applyWatch();
 setTcc(); resize(); setFollow(true); say('Loading weather…');
 requestAnimationFrame(t => { last = t; frame(t); });

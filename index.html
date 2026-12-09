@@ -58,7 +58,7 @@
     #panel { width:100%; height:46%; flex:none; border-left:0; border-top:1px solid var(--line); display:flex; flex-direction:column; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling:touch; }
     #app.big #panel { height:74%; }
     #panel > section { flex:none; }
-    #s-coach{order:0} #s-title{order:1} #s-time{order:2} #s-nav{order:2} #s-fb{order:12} #s-steer{order:3} #s-inst{order:4} #s-sail{order:5} #s-route{order:6} #s-crew{order:7} #s-stand{order:8} #s-setup{order:9} #s-layers{order:10} #s-prep{order:11} #s-rating{order:12} #s-note{order:13}
+    #s-coach{order:0} #s-brief{order:0} #s-power{order:7} #s-title{order:1} #s-time{order:2} #s-nav{order:2} #s-fb{order:12} #s-steer{order:3} #s-inst{order:4} #s-sail{order:5} #s-route{order:6} #s-crew{order:7} #s-stand{order:8} #s-setup{order:9} #s-layers{order:10} #s-prep{order:11} #s-rating{order:12} #s-note{order:13}
     #s-title .sub { margin-bottom:2px; } #s-time .lbl { margin-top:4px; }
     .grid { grid-template-columns:repeat(4,1fr); gap:5px; }
     .tile { padding:5px 6px; } .tile b { font-size:15px !important; white-space:nowrap; } .tile span { font-size:9px; }
@@ -91,6 +91,8 @@
   #cmp { width:100%; border-collapse:collapse; font-size:11px; margin:6px 0; } #cmp th { text-align:left; color:var(--dim); font-weight:normal; padding:2px 3px; } #cmp td { padding:3px; border-top:1px solid var(--line); } #cmp button { padding:3px 6px; min-height:0; min-width:0; font-size:11px; } #cmp tr.on td { background:#1e3f57; }
   #planlist { font-size:11px; color:var(--dim); margin-bottom:6px; } #planlist button { padding:1px 6px; min-height:0; min-width:0; flex:none; margin-left:6px; }
   #logbox { font-size:11px; max-height:260px; overflow-y:auto; font-variant-numeric:tabular-nums; } #logbox div { border-top:1px solid var(--line); padding:3px 0; } #logbox span { color:var(--dim); }
+  #sailcond { font-size:12px; margin-bottom:6px; } #sailcond div { display:flex; align-items:center; gap:6px; margin:3px 0; } #sailcond .bar { flex:1; margin:0; } #sailcond b { width:58px; } #sailcond span { width:38px; color:var(--dim); text-align:right; } #sailcond button { flex:none; padding:2px 8px; min-height:0; min-width:0; font-size:11px; }
+  #brieftext div { margin:3px 0; } #brieftext b { color:var(--acc); }
   #fbtext { width:100%; min-height:64px; background:#0c2030; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
   .mod { display:block; font-size:11px; margin:4px 0; cursor:pointer; } .mod span { color:var(--dim); }
 </style>
@@ -111,7 +113,7 @@
       <button data-go="first"><b>Guided first sail</b> · 10 minutes with a coach, steady breeze. Start here.</button>
       <button data-go="training"><b>Solent training race</b> · 16 nm on today's wind and tide.</button>
       <button data-go="fastnet"><b>The offshore race</b> · Cowes, Fastnet Rock, Cherbourg against a fleet. Several days at sea, minutes to play at high speed.</button>
-      <div class="sub" style="margin-top:10px"><b>What is real:</b> the chart and depths, the live forecast or the wind of a past race, tidal streams in the Channel, boat speeds from public rating certificates, and a forecast that is wrong in the way forecasts are.<br><b>What is not yet:</b> reefing and sail damage, electrical power, tide in past races, other boats' tactics, and a convincing 3D cockpit. Not for navigation.</div>
+      <div class="sub" style="margin-top:10px"><b>What is real:</b> the chart and depths, the live forecast or the wind of a past race, tidal streams in the Channel, boat speeds from public rating certificates, a forecast that is wrong in the way forecasts are, reefs, sails that wear and tear, and a battery to keep charged.<br><b>What is not yet:</b> gear failure beyond sails, tide in past races, other boats' tactics, and a convincing 3D cockpit. Not for navigation.</div>
       <div class="sub">Nothing about you is collected. Progress is saved only in this browser. <span id="ver"></span></div>
       <button id="wclose" style="text-align:center">Close</button>
     </div></div>
@@ -121,6 +123,13 @@
     <section id="s-title">
     <h1>TWO-HANDED · prototype <button id="about" style="float:right;flex:none;padding:2px 8px;min-height:0;font-size:11px">About</button></h1>
     <div class="sub"><span id="i-course"></span> <span id="clock"></span></div>
+    </section>
+    <section id="s-brief" style="display:none">
+    <div id="brief" style="border:1px solid var(--acc);border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:1.45">
+      <div class="lbl" style="margin-top:0">Before the start: your race plan</div>
+      <div id="brieftext"></div>
+      <div class="row" style="margin:8px 0 0"><button id="brieflap">Open the laptop: weather and route</button><button id="briefgo" class="on">Start the race</button></div>
+    </div>
     </section>
     <section id="s-coach" style="display:none">
     <div id="coach"><div class="lbl" id="coachn"></div><div id="coachtext"></div><button id="coachgo">Continue</button></div>
@@ -168,6 +177,7 @@
     <div class="row" id="speeds">
       <button data-s="0">Pause</button><button data-s="1">1×</button><button data-s="5">5×</button><button data-s="15">15×</button><button data-s="60">60×</button><button data-s="300">300×</button><button data-s="600" class="on">600×</button><button data-s="1800">1800×</button><button data-s="3600">1 h/s</button><button data-s="14400">4 h/s</button><button data-s="43200">12 h/s</button>
     </div>
+    <label class="mod"><input type="checkbox" id="alpause" checked> <b>Pause when something needs a decision</b> <span>new forecast, wind not as forecast, reef, damage, low battery</span></label>
     </section>
     <section id="s-crew">
     <div class="lbl">Crew</div>
@@ -195,7 +205,7 @@
     <div class="row" id="navtabs"><button data-t="wx" class="on">Weather</button><button data-t="rt">Route</button><button data-t="pol">Polars</button><button data-t="log">Log</button></div>
     <div id="nav-wx">
       <div class="sub" id="fcinfo"></div>
-      <div class="row"><button id="fcget">Download the latest forecast</button></div>
+      <div class="row"><button id="fcget">Download the latest forecast</button><button id="fcgo" title="Download the newest forecast and work out the route again from here">Download and re-route</button></div>
       <div class="row"><span>Look ahead</span><input id="fch" type="range" min="0" max="120" step="1" value="0" style="flex:1;min-width:0"><button id="fc0" style="flex:none">Now</button></div>
       <div class="sub" id="fchl"></div>
     </div>
@@ -216,6 +226,18 @@
       <button data-sail="auto" class="on">Auto</button><button data-sail="jib">Jib</button><button data-sail="c0">Code 0</button><button data-sail="a2">A2 kite</button>
     </div>
     <div class="sub" id="i-sail"></div>
+    <div class="lbl">Mainsail reefs</div>
+    <div class="row" id="reefs"><button data-r="auto" class="on">Auto</button><button data-r="0">Full</button><button data-r="1">1 reef</button><button data-r="2">2 reefs</button><button data-r="3">3 reefs</button></div>
+    <div class="sub" id="i-reef"></div>
+    <div class="lbl">Sail condition</div>
+    <div id="sailcond"></div>
+    </section>
+    <section id="s-power">
+    <div class="lbl">Power</div>
+    <div class="crew"><div><b>Battery</b> <span id="pw-t"></span></div><div class="bar"><i id="pw-b"></i></div></div>
+    <div class="row"><button id="eng">Run engine to charge</button></div>
+    <label class="mod"><input type="checkbox" id="engauto" checked> <b>Charge automatically</b> <span>engine starts below 30%, stops at 85%</span></label>
+    <div class="sub" id="i-pw"></div>
     </section>
     <section id="s-layers">
     <div class="lbl">Chart layers</div>
