@@ -18,7 +18,7 @@
   #views button { flex:none; }
   #status,#msg,#zoom,#legend,#result { z-index:500; }
   .leaflet-container { font:inherit; }
-  #panel { width:320px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow-y:auto; }
+  #panel { width:340px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow-y:auto; }
   h1 { font-size:15px; margin:0 0 2px; letter-spacing:.04em; }
   #coach { border:1px solid var(--acc); border-radius:8px; padding:10px 12px; margin-bottom:10px; font-size:13px; line-height:1.45; } #coach button { margin-top:8px; background:var(--acc); color:#1b1200; border-color:var(--acc); font-weight:600; }
   .sub { color:var(--dim); font-size:12px; margin-bottom:10px; }
@@ -38,8 +38,8 @@
   #zoom button { width:40px; flex:none; }
   #legend { position:absolute; left:10px; bottom:24px; background:rgba(11,26,38,.85); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font-size:11px; color:var(--dim); }
   #legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 3px 0 8px; vertical-align:-1px; }
-  #result { position:absolute; inset:0; background:rgba(5,12,18,.8); display:none; align-items:center; justify-content:center; }
-  #result div { background:var(--panel); border:1px solid var(--acc); border-radius:10px; padding:20px 26px; max-width:420px; }
+  #result { position:fixed; z-index:2050; inset:0; background:rgba(5,12,18,.8); display:none; align-items:center; justify-content:center; }
+  #result > div { background:var(--panel); border:1px solid var(--acc); border-radius:10px; padding:20px 26px; max-width:420px; }
   #result h2 { margin:0 0 10px; }
   .crew { margin-bottom:6px; font-size:12px; } .crew span { color:var(--dim); }
   .bar { height:8px; background:#0c2030; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin-top:3px; }
@@ -58,7 +58,9 @@
     #panel { width:100%; height:46%; flex:none; border-left:0; border-top:1px solid var(--line); display:flex; flex-direction:column; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling:touch; }
     #app.big #panel { height:74%; }
     #panel > section { flex:none; }
-    #s-coach{order:0} #s-brief{order:0} #s-power{order:7} #s-title{order:1} #s-time{order:2} #s-nav{order:2} #s-fb{order:12} #s-steer{order:3} #s-inst{order:4} #s-sail{order:5} #s-route{order:6} #s-crew{order:7} #s-stand{order:8} #s-setup{order:9} #s-layers{order:10} #s-prep{order:11} #s-rating{order:12} #s-note{order:13}
+    #s-coach{order:0} #s-brief{order:0} #s-title{order:1} #s-time{order:2} #s-inst{order:3} #tabs{order:4} #panel > section.tab{order:5}
+    #tabs { top:-10px; } #s-inst.few .tile:nth-child(n+5) { display:none; } #s-time .mod span { display:none; } #s-time .mod { margin:0 0 4px; }
+    #wheel { width:170px; height:170px; }
     #s-title .sub { margin-bottom:2px; } #s-time .lbl { margin-top:4px; }
     .grid { grid-template-columns:repeat(4,1fr); gap:5px; }
     .tile { padding:5px 6px; } .tile b { font-size:15px !important; white-space:nowrap; } .tile span { font-size:9px; }
@@ -72,7 +74,7 @@
     #status { left:8px; right:58px; max-width:none; font-size:11px; padding:5px 8px; }
     #msg { max-width:90%; text-align:center; top:62px; font-size:12px; padding:6px 10px; }
     .leaflet-control-attribution { font-size:9px; white-space:nowrap; }
-    #result div { margin:12px; }
+    #result > div { margin:12px; padding:16px; }
     #prepreset { display:block; margin:6px 0 0 !important; }
     #mapwrap #plot { left:8px; bottom:62px; width:60%; height:52%; } #mapwrap #plot.big { width:calc(100% - 16px); height:calc(100% - 120px); } #plotbtns span { display:none; }
     #s-nav input[type=number] { width:64px; }
@@ -94,6 +96,17 @@
   #sailcond { font-size:12px; margin-bottom:6px; } #sailcond div { display:flex; align-items:center; gap:6px; margin:3px 0; } #sailcond .bar { flex:1; margin:0; } #sailcond b { width:58px; } #sailcond span { width:38px; color:var(--dim); text-align:right; } #sailcond button { flex:none; padding:2px 8px; min-height:0; min-width:0; font-size:11px; }
   #brieftext div { margin:3px 0; } #brieftext b { color:var(--acc); }
   #fbtext { width:100%; min-height:64px; background:#0c2030; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  #speeds { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin; } #speeds button { flex:none; padding:6px 8px; }
+  #tabs { position:sticky; top:-12px; z-index:5; background:var(--panel); padding:6px 0; margin-bottom:6px; gap:4px; flex-wrap:nowrap; border-bottom:1px solid var(--line); }
+  #tabs button { padding:7px 2px; font-size:12px; min-width:0; }
+  #s-inst.few .tile:nth-child(n+9) { display:none; } #s-inst.few #i-leg { display:none; }
+  #wheel { display:block; width:200px; height:200px; margin:0 auto 4px; touch-action:none; cursor:pointer; }
+  #result > div { max-height:calc(100% - 24px); overflow-y:auto; max-width:460px; }
+  .q { font-size:13px; margin:8px 0 3px; } .q span { color:var(--dim); font-size:11px; } .q .row { margin:3px 0 0; } .q .row button { padding:5px 0; min-height:0; }
+  #svidea { width:100%; min-height:56px; margin-top:8px; background:#0c2030; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  #keys { position:fixed; inset:0; background:rgba(5,12,18,.8); display:none; align-items:center; justify-content:center; z-index:2100; }
+  #keys > div { background:var(--panel); border:1px solid var(--acc); border-radius:10px; padding:18px 22px; max-width:440px; margin:12px; font-size:13px; }
+  #keys td { padding:3px 8px 3px 0; vertical-align:top; } #keys td:first-child { color:var(--acc); font-weight:600; white-space:nowrap; }
   .mod { display:block; font-size:11px; margin:4px 0; cursor:pointer; } .mod span { color:var(--dim); }
 </style>
 </head>
@@ -114,14 +127,43 @@
       <button data-go="training"><b>Solent training race</b> · 16 nm on today's wind and tide.</button>
       <button data-go="fastnet"><b>The offshore race</b> · Cowes, Fastnet Rock, Cherbourg against a fleet. Several days at sea, minutes to play at high speed.</button>
       <div class="sub" style="margin-top:10px"><b>What is real:</b> the chart and depths, the live forecast or the wind of a past race, tidal streams in the Channel, boat speeds from public rating certificates, a forecast that is wrong in the way forecasts are, reefs, sails that wear and tear, and a battery to keep charged.<br><b>What is not yet:</b> gear failure beyond sails, tide in past races, other boats' tactics, and a convincing 3D cockpit. Not for navigation.</div>
-      <div class="sub">Nothing about you is collected. Progress is saved only in this browser. <span id="ver"></span></div>
+      <div class="sub">Nothing about you is collected. Progress is saved only in this browser. <span id="ver"></span> <a href="about/" target="_blank" rel="noopener" style="color:var(--acc)">About this project</a></div>
       <button id="wclose" style="text-align:center">Close</button>
     </div></div>
-    <div id="result"><div><h2>Finished</h2><p id="resulttext"></p><button id="again">Race again</button></div></div>
+    <div id="result"><div>
+      <div id="resmain"><h2>Finished</h2><p id="resulttext"></p></div>
+      <div id="survey">
+        <h3 style="margin:14px 0 4px">Two minutes of feedback</h3>
+        <div class="sub" style="margin-bottom:6px">Your answers stay on this device until you copy or share them.</div>
+        <div class="q" data-q="real">How real did it feel? <span>1 not at all, 5 like the real thing</span></div>
+        <div class="q" data-q="ease">How easy were the controls?</div>
+        <div class="q" data-q="nav">How useful were the forecast, routing and plotter?</div>
+        <div class="q" data-q="fun">How much did you enjoy it?</div>
+        <div class="q" data-q="again" data-opts="Yes|Maybe|No">Would you play it again?</div>
+        <div class="q" data-q="exp" data-opts="None|Some|A lot">How much offshore racing have you done?</div>
+        <textarea id="svidea" placeholder="One thing you would add or change, and any other ideas"></textarea>
+        <div class="row" style="margin-top:6px"><button id="svsend" class="on">Copy my answers to send</button><button class="sharebtn">Share the game</button></div>
+        <div class="sub" id="svnote"></div>
+      </div>
+      <div class="row" style="margin-top:8px"><button id="again">Race again</button><button id="resclose">Close</button></div>
+    </div></div>
+    <div id="keys"><div>
+      <h2 style="margin:0 0 8px">Keyboard shortcuts</h2>
+      <table>
+        <tr><td>← →</td><td>Steer 1° (with Shift, 10°)</td></tr><tr><td>Q E</td><td>Steer 10°</td></tr>
+        <tr><td>T</td><td>Tack or gybe</td></tr><tr><td>H · W · R</td><td>Hold compass course · hold wind angle · follow route</td></tr>
+        <tr><td>[ ]</td><td>Shake out a reef · put a reef in</td></tr><tr><td>S</td><td>Sail choice back to automatic</td></tr>
+        <tr><td>Space</td><td>Pause or carry on</td></tr><tr><td>+ −</td><td>Time faster or slower</td></tr>
+        <tr><td>1 to 5</td><td>Below · Helm · Cockpit · Bow · Outside</td></tr><tr><td>Tab</td><td>Next panel tab (Shift: previous)</td></tr>
+        <tr><td>N</td><td>Download the latest forecast and re-route</td></tr><tr><td>F · C</td><td>Follow the boat · whole course</td></tr>
+        <tr><td>P</td><td>Plotter bigger or smaller</td></tr><tr><td>?</td><td>This list</td></tr><tr><td>Esc</td><td>Close a window</td></tr>
+      </table>
+      <button id="keysclose" style="margin-top:10px;width:100%">Close</button>
+    </div></div>
   </div>
   <div id="panel">
     <section id="s-title">
-    <h1>TWO-HANDED · prototype <button id="about" style="float:right;flex:none;padding:2px 8px;min-height:0;font-size:11px">About</button></h1>
+    <h1>TWO-HANDED · prototype <button id="about" style="float:right;flex:none;padding:2px 8px;min-height:0;font-size:11px">About</button><button id="keysbtn" class="desk" style="float:right;flex:none;padding:2px 8px;min-height:0;font-size:11px;margin-right:4px" title="Keyboard shortcuts (?)">Keys</button></h1>
     <div class="sub"><span id="i-course"></span> <span id="clock"></span></div>
     </section>
     <section id="s-brief" style="display:none">
@@ -134,15 +176,14 @@
     <section id="s-coach" style="display:none">
     <div id="coach"><div class="lbl" id="coachn"></div><div id="coachtext"></div><button id="coachgo">Continue</button></div>
     </section>
-    <section id="s-setup">
-    <div class="row"><span>Race</span><select id="race" style="flex:1"><option value="first">First sail: guided, set breeze (start here)</option><option value="training">Training: Solent triangle (skills build faster)</option><option value="fastnet" selected>Cowes – Fastnet Rock – Cherbourg (crewed, two-handed, solo)</option><option value="rhum">Transatlantic solo, Saint-Malo to Guadeloupe</option><option value="tjv">Transatlantic two-handed, Le Havre to Martinique</option><option value="rbi">Round Britain and Ireland (crewed, two-handed)</option></select></div>
-    <div class="row"><span>Weather</span><select id="wxmode" style="flex:1"><option value="live" selected>Live forecast</option><option value="past" hidden disabled>Past race</option><option value="set">Set breeze: steady 12 kn south-westerly, no tide</option><option value="w20">Set breeze: fresh 20 kn westerly, no tide</option><option value="e8">Set breeze: light 8 kn easterly, no tide</option><option value="n15">Set breeze: steady 15 kn northerly, no tide</option></select></div>
-    <div class="row"><span>Start</span><select id="startoff" style="flex:1"><option value="0" selected>Now</option><option value="24">In 1 day</option><option value="48">In 2 days</option><option value="72">In 3 days</option></select></div>
-    <div class="row"><span>Realism</span><select id="real" style="flex:1"><option value="full" selected>Full: imperfect forecasts, time below costs you</option><option value="relaxed">Relaxed: perfect forecast, best route shown</option></select></div>
-    <div class="row"><span>Boat</span><select id="boat" style="flex:1"></select></div>
-    <div class="sub" id="i-pol"></div>
+    <section id="s-time">
+    <div class="lbl">Time</div>
+    <div class="row" id="speeds">
+      <button data-s="0">Pause</button><button data-s="1">1×</button><button data-s="5">5×</button><button data-s="15">15×</button><button data-s="60">60×</button><button data-s="300">300×</button><button data-s="600" class="on">600×</button><button data-s="1800">1800×</button><button data-s="3600">1 h/s</button><button data-s="14400">4 h/s</button><button data-s="43200">12 h/s</button>
+    </div>
+    <label class="mod"><input type="checkbox" id="alpause" checked> <b>Pause when something needs a decision</b> <span>new forecast, wind not as forecast, reef, damage, low battery</span></label>
     </section>
-    <section id="s-inst">
+    <section id="s-inst" class="few">
     <div class="grid">
       <div class="tile"><span>Boat spd</span><b id="i-bsp">–</b></div>
       <div class="tile"><span>Target spd</span><b id="i-tgt">–</b></div>
@@ -166,18 +207,21 @@
       <div class="tile"><span>My ETA in</span><b id="i-eta" style="font-size:14px">–</b></div>
     </div>
     <div class="sub" id="i-leg"></div>
+    <button id="instmore" style="width:100%;padding:3px;min-height:0;font-size:11px;margin-bottom:6px">All instruments</button>
+    </section>
+    <div class="row" id="tabs"><button data-tab="helm" class="on">Helm</button><button data-tab="nav">Laptop</button><button data-tab="boat">Boat</button><button data-tab="crew">Crew</button><button data-tab="race">Race</button><button data-tab="more">More</button></div>
+    <section id="s-setup">
+    <div class="row"><span>Race</span><select id="race" style="flex:1"><option value="first">First sail: guided, set breeze (start here)</option><option value="training">Training: Solent triangle (skills build faster)</option><option value="fastnet" selected>Cowes – Fastnet Rock – Cherbourg (crewed, two-handed, solo)</option><option value="rhum">Transatlantic solo, Saint-Malo to Guadeloupe</option><option value="tjv">Transatlantic two-handed, Le Havre to Martinique</option><option value="rbi">Round Britain and Ireland (crewed, two-handed)</option></select></div>
+    <div class="row"><span>Weather</span><select id="wxmode" style="flex:1"><option value="live" selected>Live forecast</option><option value="past" hidden disabled>Past race</option><option value="set">Set breeze: steady 12 kn south-westerly, no tide</option><option value="w20">Set breeze: fresh 20 kn westerly, no tide</option><option value="e8">Set breeze: light 8 kn easterly, no tide</option><option value="n15">Set breeze: steady 15 kn northerly, no tide</option></select></div>
+    <div class="row"><span>Start</span><select id="startoff" style="flex:1"><option value="0" selected>Now</option><option value="24">In 1 day</option><option value="48">In 2 days</option><option value="72">In 3 days</option></select></div>
+    <div class="row"><span>Realism</span><select id="real" style="flex:1"><option value="full" selected>Full: imperfect forecasts, time below costs you</option><option value="relaxed">Relaxed: perfect forecast, best route shown</option></select></div>
+    <div class="row"><span>Boat</span><select id="boat" style="flex:1"></select></div>
+    <div class="sub" id="i-pol"></div>
     </section>
     <section id="s-stand">
     <div class="lbl">Standings by class (projected)</div>
     <table id="standings"></table>
     <div class="sub">Position in class, your class first. IRC boats also show their overall IRC position in brackets. IMOCA, Class40 and the multihulls race on elapsed time. Your own time is projected from progress so far.</div>
-    </section>
-    <section id="s-time">
-    <div class="lbl">Time</div>
-    <div class="row" id="speeds">
-      <button data-s="0">Pause</button><button data-s="1">1×</button><button data-s="5">5×</button><button data-s="15">15×</button><button data-s="60">60×</button><button data-s="300">300×</button><button data-s="600" class="on">600×</button><button data-s="1800">1800×</button><button data-s="3600">1 h/s</button><button data-s="14400">4 h/s</button><button data-s="43200">12 h/s</button>
-    </div>
-    <label class="mod"><input type="checkbox" id="alpause" checked> <b>Pause when something needs a decision</b> <span>new forecast, wind not as forecast, reef, damage, low battery</span></label>
     </section>
     <section id="s-crew">
     <div class="lbl">Crew</div>
@@ -190,6 +234,8 @@
     </section>
     <section id="s-steer">
     <div class="lbl">Steering</div>
+    <canvas id="wheel" width="400" height="400" title="Click or drag on the compass to steer to that heading"></canvas>
+    <div class="sub" id="i-wheel" style="text-align:center;margin-top:-2px"></div>
     <div class="row">
       <button id="m-hdg" class="on">Hold compass course</button><button id="m-twa">Hold wind angle</button><button id="m-route">Follow route</button>
     </div>
@@ -197,7 +243,7 @@
       <button data-d="-10">−10°</button><button data-d="-1">−1°</button><button data-d="1">+1°</button><button data-d="10">+10°</button>
     </div>
     <div class="row"><button id="tack">Tack / gybe</button></div>
-    <div class="sub">Or <span class="desk">click</span><span class="phone">tap</span> the chart to steer at that point.<span class="desk"> Keys: ← → (Shift for 10°), T tack, Space pause.</span></div>
+    <div class="sub">Or <span class="desk">click</span><span class="phone">tap</span> the compass or the chart to steer there. The boat turns at a real rate, faster when she is moving.<span class="desk"> Keys: ← → (Shift for 10°), T tack, Space pause, ? for all shortcuts.</span></div>
     </section>
     <section id="s-nav">
     <div class="lbl">Navigation station (laptop)</div>
@@ -251,6 +297,19 @@
     <div id="prep"></div>
     <div class="sub">Skills grow by doing: hand steering, tacks, gybes, sail changes and hours at sea. They are saved in this browser. Changing the set-up restarts the race and moves your TCC. <button id="prepreset" style="margin-left:4px">Reset skills and set-up</button></div>
     </section>
+    <section id="s-myboat">
+    <div class="lbl">My boat: your own polar and sails</div>
+    <div class="sub">Start from a design, then give your own sail areas and, if you have one, your own polar. Saved in this browser only.</div>
+    <div class="row"><span>Based on</span><select id="mb-base" style="flex:1"></select></div>
+    <div class="row"><span>Name</span><input id="mb-name" type="text" maxlength="30" style="flex:1;min-width:0;background:#0c2030;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit"></div>
+    <div class="row"><span>TCC</span><input id="mb-tcc" type="number" step="0.001" min="0.8" max="2"></div>
+    <div class="row" style="font-size:12px"><span>Sails m²: main</span><input id="mb-main" type="number" step="0.1"><span>jib</span><input id="mb-jib" type="number" step="0.1"><span>Code 0</span><input id="mb-c0" type="number" step="0.1"><span>kite</span><input id="mb-kite" type="number" step="0.1"></div>
+    <div class="sub">Polar: paste a table with true wind angles down the side and wind speeds across the top (the usual .pol, .csv or .txt layout from ORC, Expedition or a sailmaker), or load the file. Leave it empty to use the base design's polar, scaled for your sail areas.</div>
+    <textarea id="mb-pol" style="width:100%;min-height:80px;background:#0c2030;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px;font:11px monospace" placeholder="twa/tws  6    8    10   12   16   20&#10;52       5.1  6.0  6.6  6.9  7.2  7.3&#10;90       5.9  6.8  7.4  7.8  8.3  8.6&#10;150      4.1  5.2  6.3  7.1  8.5  9.9"></textarea>
+    <div class="row"><input id="mb-file" type="file" accept=".pol,.csv,.txt,.tsv" style="display:none"><button id="mb-load">Load a polar file</button><button id="mb-save" class="on">Save and sail my boat</button></div>
+    <div class="row"><button id="mb-del">Remove my boat</button></div>
+    <div class="sub" id="mb-note"></div>
+    </section>
     <section id="s-rating">
     <div class="lbl">Rating</div>
     <div class="row"><span>TCC</span><input id="tcc" type="number" step="0.001" value="1.025"><button id="restart">Restart race</button></div>
@@ -259,6 +318,7 @@
     <div class="lbl">Feedback</div>
     <textarea id="fbtext" placeholder="What worked, what confused you, what felt wrong or unlike the real thing?"></textarea>
     <div class="row" style="margin-top:6px"><button id="fbsend">Copy my feedback to send</button></div>
+    <div class="row"><button id="survopen">Take the 2-minute survey</button><button class="sharebtn">Share the game</button></div>
     <div class="sub" id="fbnote">This copies your note with the race, boat and screen size, for you to paste into a message to whoever sent you the link. Nothing is sent automatically.</div>
     </section>
     <section id="s-note">

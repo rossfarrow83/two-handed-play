@@ -213,6 +213,8 @@ if (PL) for (const k in FLEET) if (PL.boats[k]) {
 }
 function polar(tws, twa, r) {     // no boat given = the player's own, with its modifications
   const k = r ? 1 : modK(tws, twa); r = r || rig;
+  if (r.polG) return interp2(r.polG.tws, r.polG.twa, r.polG.v, tws, twa) * k;
+  if (r.sailK) { const sk2 = r.sailK, a = Math.abs(twa), f = clamp((a - 70) / 50, 0, 1), lw = clamp((22 - tws) / 12, 0.4, 1); return (r.pol ? interp2(PL.tws, PL.twa, r.pol, tws, twa) : interp2(P_TWS, P_TWA, P, tws, twa) * boatK(twa, r)) * k * (1 + ((sk2.up + (sk2.down - sk2.up) * f) - 1) * lw); }
   if (r.pol) return interp2(PL.tws, PL.twa, r.pol, tws, twa) * k;
   return interp2(P_TWS, P_TWA, P, tws, twa) * boatK(twa, r) * k;
 }
@@ -659,7 +661,7 @@ function standings() {
 // ---------- Boat ----------
 let player, sim, ghostRoute = null, myRoute = null, token = 0, skill0 = Object.assign({}, camp.skills);
 function newBoat() {
-  return { lat: race.start.lat, lon: race.start.lon, hdg: 250, mode: 'hdg', twaLock: 45, sail: 'jib', sailSel: 'auto', lastSign: 0,
+  return { lat: race.start.lat, lon: race.start.lon, hdg: 250, cmd: 250, mode: 'hdg', twaLock: 45, sail: 'jib', sailSel: 'auto', lastSign: 0,
     penUntil: 0, penFactor: 1, bsp: 0, sog: 0, cog: 0, twa: 0, tws: 0, twd: 0, cur: 0, set: 0, log: 0, track: [], lastTrack: 0,
     aground: false, leg: 0, done: false, finishT: 0, nTack: 0, nGybe: 0, nSail: 0, polSum: 0, polT: 0,
     reef: 0, reefSel: 'auto', nReef: 0, cond: { main: 100, jib: 100, c0: 100, a2: 100 }, repair: null };
@@ -682,7 +684,7 @@ async function reset() {
   $('result').style.display = 'none'; setSpeed(0); setMode('hdg');
   $('i-course').textContent = race.title;
   const sp = rig.spec, kite = sp && (sp.asym || sp.sym);
-  $('i-pol').textContent = rig.pol ? `Polar and dimensions: median of ${rig.poln} public ORC certificates for this design.` + (sp ? ` Length ${sp.loa} m, beam ${sp.beam} m, draft ${sp.draft} m, ${Math.round(sp.dspl).toLocaleString('en-GB')} kg sailing. Main ${sp.main} m², jib ${sp.jib} m²${kite ? ', largest kite ' + kite + ' m²' : ''}.` : '') : 'Polar and dimensions: illustrative placeholders, no public measured data for this design.';
+  $('i-pol').textContent = rig.mine ? `Your own boat: ${rig.polG ? 'your polar' : 'the ' + (FLEET[$('mb-base').value] || {}).name + ' polar scaled for your sail areas'}. Main ${rig.spec.main || '–'} m², jib ${rig.spec.jib || '–'} m², kite ${rig.spec.asym || '–'} m².` : rig.pol ? `Polar and dimensions: median of ${rig.poln} public ORC certificates for this design.` + (sp ? ` Length ${sp.loa} m, beam ${sp.beam} m, draft ${sp.draft} m, ${Math.round(sp.dspl).toLocaleString('en-GB')} kg sailing. Main ${sp.main} m², jib ${sp.jib} m²${kite ? ', largest kite ' + kite + ' m²' : ''}.` : '') : 'Polar and dimensions: illustrative placeholders, no public measured data for this design.';
   Object.assign(pwr, { ah: pwr.cap, fuel: race.ocean ? 60 : 30, engine: false, dead: false }); Object.assign(al, { fcRun: 0, diffT: 0, diffAt: -1e15, reefT: 0, reefAt: -1e15, low: false });
   document.querySelectorAll('#reefs button').forEach(x => x.classList.toggle('on', x.dataset.r === 'auto')); document.querySelectorAll('#sails button').forEach(x => x.classList.toggle('on', x.dataset.sail === 'auto'));
   nav.fast = nav.safe = null; plan.seq = []; plan.edit = false; planUi(); logb.length = 0; nav.lastLog = now; $('fch').value = 0; nav.h = 0;
@@ -693,7 +695,7 @@ async function reset() {
   let fr = null;
   if (fcOn() && r) { say('Routing on the forecast you have on board…'); fr = await routeVia(race.start, now, legsFrom(player), () => my === token, null, null, fcWindAt); if (my !== token) return; }
   if (fr) { fr.leg0 = 0; fr.kind = 'fast'; fr.made = now; nav.fast = myRoute = fr; }
-  if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
+  if (r && r.pts.length > 3) player.hdg = player.cmd = bearing(r.pts[0], r.pts[3]);
   const w00 = windAt(race.start.lat, race.start.lon, now), w0 = Math.hypot(w00.u, w00.v);
   const wEnd = WX.live && !setWx() ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
   say((breeze ? `Set breeze: ${breeze[2]}, no tide. ` : past ? `Wind of ${race.past.label}, as it was (ERA5 reanalysis). No waves or tide. ` : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
@@ -873,8 +875,12 @@ function physics(b, dt) {
   const w = windAt(b.lat, b.lon, sim.t), c = currentAt(b.lat, b.lon, sim.t);
   const au = w.u - c.u, av = w.v - c.v;               // wind over the water
   const tws = Math.hypot(au, av), twd = norm360(Math.atan2(-au, -av) * R2D);
-  if (b.mode === 'twa') b.hdg = norm360(twd - b.twaLock);
-  if (b.mode === 'route') { const r = myRoute || (realOn() ? null : ghostRoute); if (r) b.hdg = routeHdg(b, r, twd, tws, c); }
+  // The helm sets a heading; the boat turns towards it at a real rate: 2° a second when stopped, up to 10° at speed.
+  let wantH = b.cmd;
+  if (b.mode === 'twa') wantH = norm360(twd - b.twaLock);
+  if (b.mode === 'route') { const r = myRoute || (realOn() ? null : ghostRoute); if (r) wantH = routeHdg(b, r, twd, tws, c); }
+  b.cmd = wantH;
+  { const err = norm180(wantH - b.hdg), rate = clamp(2 + b.bsp * 0.8, 2, 10) * dt; b.hdg = Math.abs(err) <= rate ? norm360(wantH) : norm360(b.hdg + Math.sign(err) * rate); }
   const twa = norm180(twd - b.hdg);
   const cs = crewState(), slow = cs.e < 60 ? 1 + (60 - cs.e) / 60 : 1;
   const noC0 = !!camp.mods.nocode0, manF = 1.25 - 0.5 * sk('man');
@@ -921,7 +927,7 @@ function finish() {
   const g = ghostRoute ? `Best route on the start forecast: <b>${hms(ghostRoute.eta - sim.start)}</b>. You were ${el > ghostRoute.eta - sim.start ? hms(el - (ghostRoute.eta - sim.start)) + ' slower' : hms((ghostRoute.eta - sim.start) - el) + ' faster'}.` : '';
   $('resulttext').innerHTML = `Elapsed <b>${hms(el)}</b><br>Corrected (TCC ${tcc.toFixed(3)}) <b>${hms(el * tcc)}</b><br>Distance sailed ${player.log.toFixed(0)} nm<br>Crew energy at the finish: ${crew.map(c => c.name + ' ' + c.energy.toFixed(0) + '%').join(', ')}<br>Manoeuvres: ${player.nTack} tacks, ${player.nGybe} gybes, ${player.nSail} sail changes. Sailed at ${(player.polT ? player.polSum / player.polT * 100 : 0).toFixed(0)}% of the boat's best speed on average.<br>Skills: ${Object.keys(SKILLS).map(k => `${SKILLS[k]} ${skill0[k].toFixed(0)} → <b>${camp.skills[k].toFixed(0)}</b>`).join(', ')}<br><br>${g}`;
   camp.sessions++; saveCamp(); buildPrep();
-  $('result').style.display = 'flex'; setSpeed(0);
+  surveyOpen(false); setSpeed(0);
 }
 
 // ---------- Chart ----------
@@ -946,6 +952,44 @@ function arrow(x, y, ang, len, col, wid) {
   };
   ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = wid + 2.5; path(); ctx.stroke();
   ctx.strokeStyle = col; ctx.lineWidth = wid; path(); ctx.stroke();
+}
+// Wind: streaks that drift with the wind, coloured by strength, plus a speed figure every 150 px. The field is sampled
+// on a 40 px grid and refreshed when the chart moves or the forecast time changes.
+const wf = { key: '', t: 0, n: 0, m: 0, u: null, v: null }, parts = [];
+function windGrid(vt) {
+  const c = map.getCenter(), key = [map.getZoom(), c.lat.toFixed(4), c.lng.toFixed(4), Math.round(vt / 900e3), CW, CH, fc.seed, breeze ? 1 : 0].join();
+  if (key === wf.key && performance.now() - wf.t < 3000) return; wf.key = key; wf.t = performance.now();
+  wf.n = Math.ceil(CW / 40) + 1; wf.m = Math.ceil(CH / 40) + 1; wf.u = new Float32Array(wf.n * wf.m); wf.v = new Float32Array(wf.n * wf.m);
+  for (let j = 0; j < wf.m; j++) for (let i = 0; i < wf.n; i++) { const p = unpx(i * 40, j * 40), w = fcWindAt(p.lat, p.lon, vt); wf.u[j * wf.n + i] = w.u; wf.v[j * wf.n + i] = w.v; }
+}
+function windAtPx(x, y) {
+  const fx = clamp(x / 40, 0, wf.n - 1.001), fy = clamp(y / 40, 0, wf.m - 1.001), i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j, k = j * wf.n + i;
+  const f = A => (A[k] * (1 - a) + A[k + 1] * a) * (1 - b) + (A[k + wf.n] * (1 - a) + A[k + wf.n + 1] * a) * b;
+  return [f(wf.u), f(wf.v)];
+}
+function windDraw(vt) {
+  windGrid(vt);
+  const want = Math.round(CW * CH / (view.touch ? 2600 : 1800));
+  while (parts.length < want) parts.push({ x: Math.random() * CW, y: Math.random() * CH, age: Math.random() * 80 });
+  parts.length = Math.min(parts.length, want);
+  ctx.lineCap = 'round';
+  for (const p of parts) {
+    if (++p.age > 90 || p.x < 0 || p.y < 0 || p.x > CW || p.y > CH) { p.x = Math.random() * CW; p.y = Math.random() * CH; p.age = 0; }
+    const [u, v] = windAtPx(p.x, p.y), s = Math.hypot(u, v); p.x += u * 0.09; p.y -= v * 0.09;
+    const L = 0.75 + s * 0.06, fade = Math.min(1, p.age / 12, (90 - p.age) / 12);
+    ctx.globalAlpha = 0.85 * fade; ctx.strokeStyle = windCol(s); ctx.lineWidth = s > 25 ? 2.6 : 2;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - u * L, p.y + v * L); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  for (let y = 75; y < CH; y += 150) for (let x = 75; x < CW; x += 150) {
+    const [u, v] = windAtPx(x, y), s = Math.hypot(u, v); arrow(x, y, Math.atan2(u, v), 16, windCol(s), 2); label(s.toFixed(0) + ' kn', x + 10, y + 14, windCol(s));
+  }
+}
+function tideArrow(x, y, ang, len, col, wid) {
+  const dx = Math.sin(ang) * len, dy = -Math.cos(ang) * len, tx = x + dx / 2, ty = y + dy / 2, a = Math.atan2(dy, dx), hw = 3 + wid;
+  ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = wid + 2.5; ctx.beginPath(); ctx.moveTo(x - dx / 2, y - dy / 2); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineWidth = wid; ctx.beginPath(); ctx.moveTo(x - dx / 2, y - dy / 2); ctx.lineTo(tx - Math.cos(a) * hw, ty - Math.sin(a) * hw); ctx.stroke();
+  ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(tx + Math.cos(a) * 2, ty + Math.sin(a) * 2); ctx.lineTo(tx - Math.cos(a - .45) * hw * 2, ty - Math.sin(a - .45) * hw * 2); ctx.lineTo(tx - Math.cos(a + .45) * hw * 2, ty - Math.sin(a + .45) * hw * 2); ctx.closePath(); ctx.fill();
 }
 function label(t, x, y, col) { ctx.font = 'bold 11px sans-serif'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y); }
 function boatShape(lat, lon, hdg, col) {
@@ -974,14 +1018,11 @@ function draw() {
   if (view.follow) { const [x, y] = px(player.lat, player.lon); if (Math.hypot(x - CW / 2, y - CH / 2) > 3) map.setView([player.lat, player.lon], map.getZoom(), { animate: false }); }
   ctx.clearRect(0, 0, CW, CH);
   const vt = sim.t + nav.h * 3600e3, hide = realOn() && !player.done;      // the laptop can look ahead; the best route in hindsight stays hidden until the finish
-  if (layers.tide && WX.live) for (let y = 24; y < CH; y += 46) for (let x = 24; x < CW; x += 46) {
+  if (layers.tide && WX.live && !breeze) for (let y = 40; y < CH; y += 78) for (let x = 40; x < CW; x += 78) {
     const p = unpx(x, y), c = currentAt(p.lat, p.lon, vt), s = Math.hypot(c.u, c.v);
-    if (s > 0.15 && depthAt(p.lat, p.lon) > 0) arrow(x, y, Math.atan2(c.u, c.v), clamp(s * 10, 6, 36), '#0077b6', 1.6);
+    if (s > 0.15 && depthAt(p.lat, p.lon) > 0) { const col = s < 0.7 ? '#4dabf7' : s < 1.5 ? '#1c7ed6' : '#0b4f9c'; tideArrow(x, y, Math.atan2(c.u, c.v), clamp(10 + s * 8, 12, 34), col, clamp(1.2 + s * 0.8, 1.2, 3.2)); if (s >= 1) label(s.toFixed(1), x + 8, y + 14, col); }
   }
-  if (layers.wind) for (let y = 50; y < CH; y += 72) for (let x = 50; x < CW; x += 72) {
-    const p = unpx(x, y), w = fcWindAt(p.lat, p.lon, vt), s = Math.hypot(w.u, w.v);
-    arrow(x, y, Math.atan2(w.u, w.v), 22, windCol(s), 2.2); label(s.toFixed(0), x + 9, y + 13, windCol(s));
-  }
+  if (layers.wind) windDraw(vt);
   if (layers.route && ghostRoute && !hide) routeLine(ghostRoute, '#555', [], sim.start);
   if (layers.route) for (const k of ['fast', 'safe']) if (nav[k] && nav[k] !== myRoute) routeLine(nav[k], KCOL[k], [3, 6], nav[k].pts[0].t, 1.2);
   if (layers.route && myRoute) routeLine(myRoute, KCOL[myRoute.kind] || '#e8590c', [7, 5], myRoute.pts[0].t);
@@ -998,6 +1039,7 @@ function draw() {
   const [bx, by] = px(player.lat, player.lon);
   ctx.strokeStyle = 'rgba(232,89,12,.7)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(bx, by);
   ctx.lineTo(bx + Math.sin(player.hdg * D2R) * 80, by - Math.cos(player.hdg * D2R) * 80); ctx.stroke();
+  if (Math.abs(norm180(player.cmd - player.hdg)) > 2) { ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(255,212,59,.9)'; ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + Math.sin(player.cmd * D2R) * 70, by - Math.cos(player.cmd * D2R) * 70); ctx.stroke(); ctx.setLineDash([]); }
   boatShape(player.lat, player.lon, player.hdg, '#ff922b');
 }
 
@@ -1020,7 +1062,7 @@ function coachShow() {
   $('coachtext').innerHTML = COACH[coachI].t + (player.aground ? '<br><br><b>You have touched the bottom.</b> Press <b>Tack / gybe</b> to turn back towards deep water. The <b>Depth m</b> tile warns you: turn before it drops below 5.' : ''); $('coachn').textContent = `Step ${coachI + 1} of ${COACH.length}`;
   $('coachgo').style.display = coachI < COACH.length - 1 ? '' : 'none';
 }
-function coachStart() { coachI = race.guided ? 0 : -1; coachShow(); }
+function coachStart() { coachI = race.guided ? 0 : -1; if (race.guided) showTab('helm', true); coachShow(); }
 function coachTick() {
   if (coachI < 0 || !race.guided) return;
   if (!!player.aground !== coachAg) { coachAg = !!player.aground; coachShow(); }
@@ -1067,7 +1109,7 @@ function hud() {
   const m = $('msg'); m.style.display = b.aground ? 'block' : 'none';
   if (b.aground) m.textContent = depthAt(b.lat, b.lon) < 0 ? 'Edge of the chart. Turn back.' : 'Aground: under 3 m ahead. Steer for deeper water.';
 }
-const setTcc = () => $('tcc').value = (rig.tcc + modTcc()).toFixed(3);
+const setTcc = () => $('tcc').value = (rig.tcc + (rig.mine ? 0 : modTcc())).toFixed(3);
 function buildPrep() {
   $('prep').innerHTML = Object.keys(SKILLS).map(k => `<div class="crew"><div><b>${SKILLS[k]}</b> <span>${camp.skills[k].toFixed(0)} / 100</span></div><div class="bar"><i style="width:${camp.skills[k]}%;background:#4dabf7"></i></div></div>`).join('') +
     `<div class="sub">${camp.hours.toFixed(0)} hours at sea, ${camp.sessions} races and sessions finished.</div>` +
@@ -1077,11 +1119,12 @@ function buildPrep() {
 }
 function setSpeed(s) { sim.speed = s; document.querySelectorAll('#speeds button').forEach(x => x.classList.toggle('on', +x.dataset.s === s)); }
 function setMode(m) {
+  if (m === 'hdg' && player.mode !== 'hdg') player.cmd = player.hdg;
   player.mode = m; if (m === 'twa' && player.tws > 0) player.twaLock = clamp(player.twa, -179, 179);
   $('m-hdg').classList.toggle('on', m === 'hdg'); $('m-twa').classList.toggle('on', m === 'twa'); $('m-route').classList.toggle('on', m === 'route');
 }
-function turn(d) { if (player.mode === 'route') setMode('hdg'); if (player.mode === 'twa') player.twaLock = clamp(norm180(player.twaLock - d), -179, 179); else player.hdg = norm360(player.hdg + d); }
-function tack() { if (player.mode === 'route') setMode('hdg'); if (player.mode === 'twa') player.twaLock = -player.twaLock; else player.hdg = norm360(2 * player.twd - player.hdg); }
+function turn(d) { if (player.mode === 'route') setMode('hdg'); if (player.mode === 'twa') player.twaLock = clamp(norm180(player.twaLock - d), -179, 179); else player.cmd = norm360(player.cmd + d); }
+function tack() { if (player.mode === 'route') setMode('hdg'); if (player.mode === 'twa') player.twaLock = -player.twaLock; else player.cmd = norm360(2 * player.twd - player.cmd); }
 function setFollow(f) { view.follow = f; $('follow').classList.toggle('on', f); }
 
 document.querySelectorAll('#speeds button').forEach(x => x.onclick = () => setSpeed(+x.dataset.s));
@@ -1098,8 +1141,61 @@ document.querySelectorAll('#size button').forEach(x => x.onclick = () => { watch
 $('rot').onchange = e => watch.rotate = +e.target.value;
 $('boat').innerHTML = Object.keys(FLEET).filter(k => !FLEET[k].ai).map(k => `<option value="${k}"${FLEET[k] === rig ? ' selected' : ''}>${FLEET[k].name}</option>`).join('');
 $('boat').onchange = e => { rig = FLEET[e.target.value]; setTcc(); if (window.Deck) Deck.setBoat(rig); reset(); };
+// ---------- My boat: the player's own polar and sail areas ----------
+// A pasted polar has wind angles down the side and wind speeds across the top. Without one, the base design's polar is used,
+// scaled by sail area: speed changes with about the cube root of area in light air, half as much from 22 kn up. A first guess.
+function parsePolar(txt) {
+  const rows = txt.split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^[#!]/.test(l)).map(l => l.split(/[\s;,\t]+/).filter(Boolean));
+  if (rows.length < 3) throw new Error('needs a header row and at least two rows of wind angles');
+  const hdr = rows[0].map(Number), tws = (isNaN(hdr[0]) ? hdr.slice(1) : hdr.slice(1)).filter(x => !isNaN(x));
+  if (tws.length < 2) throw new Error('the first row must list at least two wind speeds');
+  const body = rows.slice(1).map(r => r.map(Number)).filter(r => !r.some(isNaN));
+  const twa = body.map(r => r[0]);
+  for (const r of body) if (r.length < tws.length + 1) throw new Error(`the row for ${r[0]}° has ${r.length - 1} speeds, expected ${tws.length}`);
+  const inc = a => a.every((x, i) => !i || x > a[i - 1]);
+  if (!inc(tws) || !inc(twa)) throw new Error('wind speeds and angles must each go up in order');
+  if (twa[0] < 0 || twa[twa.length - 1] > 180 || tws[0] < 0 || tws[tws.length - 1] > 60) throw new Error('angles must be 0 to 180° and wind speeds 0 to 60 kn');
+  if (body.some(r => r.slice(1, tws.length + 1).some(v => v < 0 || v > 50))) throw new Error('boat speeds must be between 0 and 50 kn');
+  // Our tables run [wind speed][angle], from 0 kn and 0°, held flat beyond the last column.
+  const T = [0].concat(tws[0] > 0 ? tws : tws.slice(1)), A = [0].concat(twa[0] > 0 ? twa : twa.slice(1)), A2 = A[A.length - 1] < 180 ? A.concat([180]) : A;
+  const v = T.map((w, i) => A2.map((a, j) => { if (!w || !a) return 0; const bi = body.findIndex(r => r[0] === a), r = bi < 0 ? body[body.length - 1] : body[bi]; return r[tws.indexOf(w) + 1]; }));
+  return { tws: T, twa: A2, v };
+}
+const MB_KEY = 'th_myboat_v1';
+function mbApply(d, quiet) {
+  const base = FLEET[d.base] || FLEET.sf3300, sp = Object.assign({}, base.spec || {}, { main: d.main, jib: d.jib, asym: d.kite, c0: d.c0 });
+  const up0 = (base.spec ? base.spec.main + base.spec.jib : 0), dn0 = base.spec ? base.spec.main + (base.spec.asym || base.spec.sym || 0) : 0;
+  const ratio = (a, b) => a > 0 && b > 0 ? Math.pow(a / b, 1 / 3) : 1;
+  FLEET.mine = Object.assign({}, base, { name: d.name || 'My boat', tcc: d.tcc || base.tcc, spec: sp, polG: d.polar ? parsePolar(d.polar) : null, poln: 0, mine: true,
+    sailK: d.polar ? null : { up: ratio(d.main + d.jib, up0), down: ratio(d.main + d.kite, dn0) } });
+  SPD.mine.clear(); SPD.other.delete(FLEET.mine);
+  const o = $('boat').querySelector('option[value="mine"]') || $('boat').appendChild(document.createElement('option'));
+  o.value = 'mine'; o.textContent = FLEET.mine.name + ' (mine)';
+}
+function mbFill(d) {
+  const base = FLEET[d.base] || FLEET.sf3300, sp = base.spec || {};
+  $('mb-base').value = d.base; $('mb-name').value = d.name || ''; $('mb-tcc').value = (d.tcc || base.tcc).toFixed(3);
+  $('mb-main').value = d.main ?? sp.main ?? ''; $('mb-jib').value = d.jib ?? sp.jib ?? ''; $('mb-c0').value = d.c0 ?? ''; $('mb-kite').value = d.kite ?? (sp.asym || sp.sym || ''); $('mb-pol').value = d.polar || '';
+}
+$('mb-base').innerHTML = Object.keys(FLEET).filter(k => !FLEET[k].ai && k !== 'mine').map(k => `<option value="${k}">${FLEET[k].name}</option>`).join('');
+$('mb-base').onchange = () => { const k = $('mb-base').value; mbFill({ base: k, name: $('mb-name').value, polar: $('mb-pol').value }); };
+$('mb-load').onclick = () => $('mb-file').click();
+$('mb-file').onchange = e => { const f = e.target.files[0]; if (!f) return; if (f.size > 200e3) { $('mb-note').textContent = 'That file is too big for a polar (over 200 kB).'; return; } const rd = new FileReader(); rd.onload = () => { $('mb-pol').value = rd.result; $('mb-note').textContent = `Loaded ${f.name}. Press Save to use it.`; }; rd.readAsText(f); };
+$('mb-save').onclick = () => {
+  const num = id => { const v = parseFloat($(id).value); return isFinite(v) && v > 0 ? v : 0; };
+  const d = { base: $('mb-base').value, name: $('mb-name').value.trim().slice(0, 30) || 'My boat', tcc: clamp(num('mb-tcc') || 1, 0.8, 2), main: num('mb-main'), jib: num('mb-jib'), c0: num('mb-c0'), kite: num('mb-kite'), polar: $('mb-pol').value.trim() };
+  try { mbApply(d); } catch (err) { $('mb-note').textContent = 'Polar not used: ' + err.message + '.'; $('mb-note').style.color = '#ff6b6b'; return; }
+  $('mb-note').style.color = ''; try { localStorage.setItem(MB_KEY, JSON.stringify(d)); } catch (e) {}
+  const pg = FLEET.mine.polG;
+  $('mb-note').textContent = `Saved. ${pg ? `Your polar: ${pg.tws.length - 1} wind speeds, ${pg.twa.length - 1} angles. Upwind in 12 kn: ${bestSpeed(12, vmgAngles12()).toFixed(1)} kn.` : 'Using the base polar scaled for your sails.'} The race restarts with your boat; check her curves under Laptop, Polars.`;
+  $('boat').value = 'mine'; rig = FLEET.mine; setTcc(); if (window.Deck) Deck.setBoat(rig); reset();
+};
+const vmgAngles12 = () => { let best = 40, bv = 0; for (let a = 30; a <= 60; a++) { const v = bestSpeed(12, a) * Math.cos(a * D2R); if (v > bv) { bv = v; best = a; } } return best; };
+$('mb-del').onclick = () => { try { localStorage.removeItem(MB_KEY); } catch (e) {} const o = $('boat').querySelector('option[value="mine"]'); if (o) o.remove(); if (rig === FLEET.mine) { rig = FLEET.sf3300; $('boat').value = 'sf3300'; setTcc(); reset(); } delete FLEET.mine; mbFill({ base: 'sf3300' }); $('mb-note').textContent = 'Removed.'; };
+{ let d = null; try { d = JSON.parse(localStorage.getItem(MB_KEY) || 'null'); } catch (e) {} if (d) { try { mbApply(d, true); } catch (e) {} mbFill(d); } else mbFill({ base: 'sf3300' }); }
 function setView(v) {
-  viewMode = v; $('s-nav').style.display = v === 'chart' ? '' : 'none'; plotShow(v === 'helm' || v === 'cockpit'); planMarkers(); $('deck').style.display = v === 'chart' ? 'none' : 'block'; $('legend').style.display = v === 'chart' ? '' : 'none';
+  viewMode = v; plotShow(v === 'helm' || v === 'cockpit'); planMarkers();
+  if (v === 'chart' && realOn() && !player.done) showTab('nav', true); else if (v !== 'chart' && tab === 'nav') showTab('helm', true); $('deck').style.display = v === 'chart' ? 'none' : 'block'; $('legend').style.display = v === 'chart' ? '' : 'none';
   document.querySelectorAll('#views button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
   if (v !== 'chart' && window.Deck) { if (!Deck.ready) { Deck.setBoat(rig); Deck.init($('deck')); } Deck.setMode(v); Deck.resize(); }
 }
@@ -1132,17 +1228,18 @@ $('race').onchange = e => setRace(e.target.value);
 $('startoff').onchange = reset; $('real').onchange = reset;
 $('wxmode').onchange = () => setRace(race.id);
 map.on('dragstart', () => setFollow(false));
-map.on('click', e => { if (plan.edit) return planAdd(e.latlng.lat, e.latlng.lng); setMode('hdg'); player.hdg = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
+map.on('click', e => { if (plan.edit) return planAdd(e.latlng.lat, e.latlng.lng); setMode('hdg'); player.cmd = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
 map.on('resize', resize);
 window.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT') return;
+  const t = e.target.tagName; if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || e.metaKey || e.ctrlKey) return;
   if (e.key === 'ArrowLeft') turn(e.shiftKey ? -10 : -1); else if (e.key === 'ArrowRight') turn(e.shiftKey ? 10 : 1);
   else if (e.key === 't' || e.key === 'T') tack(); else if (e.key === ' ') { setSpeed(sim.speed ? 0 : 600); e.preventDefault(); }
+  else return; e.preventDefault();
 });
 window.addEventListener('resize', resize);
 
 // ---------- Navigation station (the laptop below) ----------
-const VERSION = 'Prototype 0.7, December 2026';
+const VERSION = 'Prototype 0.8, December 2026';
 const KCOL = { fast: '#e8590c', safe: '#9c36b5', plan: '#1c7ed6' }, KNAME = { fast: 'Router: fastest', safe: 'Router: within limits', plan: 'My own route' };
 const nav = { h: 0, fast: null, safe: null, tab: 'wx', dirty: true, lastLog: 0 };
 const plan = { seq: [], edit: false, markers: [] };
@@ -1273,7 +1370,7 @@ function navHud() {
   if (viewMode !== 'chart') return;
   $('navcost').textContent = below() ? (crew[0].up ? (skipBelow() ? 'You are on watch and below: the autopilot has the helm and nobody is trimming.' : 'You are below; your co-skipper has the deck alone.') : 'This is your time off watch: at the laptop you are not resting.') + ' Go to Helm or Cockpit when you are done.' : realOn() ? 'A fully crewed boat carries a navigator: no cost for being here.' : '';
   const on = fcOn(), l = fcLatest(sim.t), newer = on && l > fc.issued;
-  $('fcinfo').innerHTML = on ? `On board: the <b>${utc(fc.issued).slice(0, 12)}</b> run, ${((sim.t - fc.issued) / 3600e3).toFixed(0)} h old. ${newer ? '<b style="color:var(--acc)">A newer run is ready.</b>' : `Next run ready ${utc(l + 6 * 3600e3 + 5 * 3600e3).slice(0, 12)}.`} The further ahead a forecast looks, the less it is worth: the wind arrows show the forecast, the instruments show the truth.` : breeze ? 'Set breeze: the wind does not change, so there is no forecast to download.' : 'Relaxed realism: the forecast shown is exactly the wind you will get.';
+  $('fcinfo').innerHTML = on ? `On board: the <b>${utc(fc.issued).slice(0, 12)}</b> run, ${((sim.t - fc.issued) / 3600e3).toFixed(0)} h old. ${newer ? '<b style="color:var(--acc)">A newer run is ready.</b>' : `Next run ready ${utc(l + 6 * 3600e3 + 5 * 3600e3).slice(0, 12)}.`} The further ahead a forecast looks, the less it is worth: the wind lines on the chart show the forecast, the instruments show the truth.` : breeze ? 'Set breeze: the wind does not change, so there is no forecast to download.' : 'Relaxed realism: the forecast shown is exactly the wind you will get.';
   $('fcget').disabled = !newer; $('fcget').style.opacity = newer ? 1 : 0.5;
   $('fchl').textContent = nav.h ? `Chart shows ${utc(sim.t + nav.h * 3600e3)}, ${nav.h} h ahead` + (nav.h > 72 ? ': treat this far out as a guess.' : '.') : 'Chart shows the forecast for now. Drag to see the wind and tide to come.';
   if (nav.tab === 'pol') polarDraw();
@@ -1311,7 +1408,7 @@ function plotInit() {
   m.on('click', e => {
     const r = plotRoute(), q = { lat: e.latlng.lat, lon: e.latlng.lng };
     if (r) { r.pts.splice(player.ri, 0, { lat: q.lat, lon: q.lon, t: r.pts[player.ri - 1].t, k: r.pts[player.ri].k }); logEv('Waypoint added on the plotter.'); }
-    else { setMode('hdg'); player.hdg = bearing(player, q); }
+    else { setMode('hdg'); player.cmd = bearing(player, q); }
     plot.last = 0;
   });
 }
@@ -1381,6 +1478,115 @@ $('brieflap').onclick = () => { setView('chart'); document.querySelector('#navta
 $('briefgo').onclick = () => setSpeed(race.training ? 60 : 600);
 $('fcgo').onclick = async () => { fcGet(); await routeMe(myRoute && myRoute.kind === 'safe' ? 'safe' : 'fast'); navHud(); };
 
+// ---------- Panel tabs ----------
+const TABS = { helm: ['s-steer'], nav: ['s-nav'], boat: ['s-sail', 's-power', 's-myboat'], crew: ['s-crew'], race: ['s-setup', 's-stand', 's-rating'], more: ['s-layers', 's-prep', 's-fb', 's-note'] };
+let tab = 'helm';
+function showTab(t, fromView) {
+  if (!TABS[t]) return; tab = t;
+  for (const k in TABS) for (const id of TABS[k]) { const e = $(id); if (e) { e.classList.add('tab'); e.style.display = k === t ? '' : 'none'; } }
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === t));
+  if (t === 'nav' && !fromView && viewMode !== 'chart') setView('chart');
+  if (t === 'nav') { nav.dirty = true; navHud(); }
+  if (t === 'boat' || t === 'race') sysHud();
+}
+document.querySelectorAll('#tabs button').forEach(x => x.onclick = () => showTab(x.dataset.tab));
+$('instmore').onclick = () => { const few = $('s-inst').classList.toggle('few'); $('instmore').textContent = few ? 'All instruments' : 'Fewer instruments'; };
+
+// ---------- Helm compass: heading up, click or drag to steer ----------
+const wheel = { drag: false };
+function wheelDraw() {
+  const c = $('wheel'); if (!c || tab !== 'helm' || !c.offsetParent) return;
+  const g = c.getContext('2d'), W = c.width, R = W / 2 - 14, b = player, h = b.hdg;
+  g.clearRect(0, 0, W, W); g.save(); g.translate(W / 2, W / 2);
+  g.fillStyle = '#0c2030'; g.beginPath(); g.arc(0, 0, R + 10, 0, 7); g.fill();
+  // no-go zone either side of the wind
+  const wr = norm180(b.twd - h) * D2R, ng = 40 * D2R;
+  g.fillStyle = 'rgba(215,38,61,.22)'; g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, R, wr - ng - Math.PI / 2, wr + ng - Math.PI / 2); g.closePath(); g.fill();
+  g.strokeStyle = '#2b5470'; g.lineWidth = 2; g.beginPath(); g.arc(0, 0, R, 0, 7); g.stroke();
+  g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let d = 0; d < 360; d += 10) {
+    const a = (d - h) * D2R, big = d % 30 === 0, r1 = big ? R - 16 : R - 9;
+    g.strokeStyle = '#8fa9ba'; g.lineWidth = big ? 3 : 1.5; g.beginPath(); g.moveTo(Math.sin(a) * r1, -Math.cos(a) * r1); g.lineTo(Math.sin(a) * R, -Math.cos(a) * R); g.stroke();
+    if (big) { g.fillStyle = d % 90 === 0 ? '#ffb347' : '#e6f0f6'; g.fillText(d % 90 === 0 ? 'NESW'[d / 90] : String(d / 10), Math.sin(a) * (R - 34), -Math.cos(a) * (R - 34)); }
+  }
+  // wind: arrow from the rim pointing in
+  const wa = norm180(b.twd - h) * D2R; g.strokeStyle = windCol(b.tws); g.fillStyle = windCol(b.tws); g.lineWidth = 6;
+  g.beginPath(); g.moveTo(Math.sin(wa) * (R + 6), -Math.cos(wa) * (R + 6)); g.lineTo(Math.sin(wa) * (R - 60), -Math.cos(wa) * (R - 60)); g.stroke();
+  g.beginPath(); const tx = Math.sin(wa) * (R - 70), ty = -Math.cos(wa) * (R - 70), px2 = Math.cos(wa) * 14, py2 = Math.sin(wa) * 14;
+  g.moveTo(tx, ty); g.lineTo(Math.sin(wa) * (R - 48) + px2, -Math.cos(wa) * (R - 48) + py2); g.lineTo(Math.sin(wa) * (R - 48) - px2, -Math.cos(wa) * (R - 48) - py2); g.closePath(); g.fill();
+  // commanded heading bug
+  const ca = norm180(b.cmd - h) * D2R; g.fillStyle = '#ffd43b'; g.beginPath(); g.moveTo(Math.sin(ca) * (R + 10), -Math.cos(ca) * (R + 10)); g.lineTo(Math.sin(ca - 0.08) * (R - 8), -Math.cos(ca - 0.08) * (R - 8)); g.lineTo(Math.sin(ca + 0.08) * (R - 8), -Math.cos(ca + 0.08) * (R - 8)); g.closePath(); g.fill();
+  // boat
+  g.fillStyle = '#ff922b'; g.strokeStyle = '#111'; g.lineWidth = 2; g.beginPath(); g.moveTo(0, -46); g.quadraticCurveTo(22, -6, 14, 40); g.lineTo(-14, 40); g.quadraticCurveTo(-22, -6, 0, -46); g.fill(); g.stroke();
+  g.fillStyle = '#e6f0f6'; g.font = 'bold 30px sans-serif'; g.fillText(deg(h), 0, 76);
+  g.restore();
+  $('i-wheel').textContent = `${b.mode === 'twa' ? 'Holding ' + Math.abs(b.twaLock).toFixed(0) + '° to the wind' : b.mode === 'route' ? 'Autopilot on the route' : 'Steering ' + deg(b.cmd)} · wind ${Math.abs(b.twa).toFixed(0)}° ${b.twa >= 0 ? 'starboard' : 'port'} · red: too close to sail`;
+}
+function wheelSet(e) {
+  const c = $('wheel'), r = c.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
+  if (Math.hypot(x, y) < r.width * 0.12) return;
+  const brg = norm360(player.hdg + Math.atan2(x, -y) * R2D);
+  if (player.mode === 'twa') player.twaLock = clamp(norm180(player.twd - brg), -179, 179); else { setMode('hdg'); player.cmd = Math.round(brg); }
+}
+$('wheel').addEventListener('pointerdown', e => { wheel.drag = true; $('wheel').setPointerCapture(e.pointerId); wheelSet(e); });
+$('wheel').addEventListener('pointermove', e => { if (wheel.drag) wheelSet(e); });
+$('wheel').addEventListener('pointerup', () => wheel.drag = false);
+
+// ---------- Keyboard ----------
+const SPEEDS = [...document.querySelectorAll('#speeds button')].map(x => +x.dataset.s), VIEWS = ['chart', 'helm', 'cockpit', 'bow', 'outside'];
+const overlay = id => getComputedStyle($(id)).display !== 'none';
+function keyNav(e) {
+  const k = e.key, t = e.target.tagName;
+  if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') { if (k === 'Escape') e.target.blur(); return true; }
+  if (k === 'Escape') { for (const id of ['keys', 'welcome', 'result']) if (overlay(id)) { $(id).style.display = 'none'; return true; } return true; }
+  if (k === '?') { $('keys').style.display = overlay('keys') ? 'none' : 'flex'; return true; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return false;
+  const lk = k.toLowerCase(), b = player;
+  if (lk === 'q') turn(-10); else if (lk === 'e') turn(10);
+  else if (lk === 'h') setMode('hdg'); else if (lk === 'w') setMode('twa'); else if (lk === 'r') setMode('route');
+  else if (k === ']' || k === '[') { const r = clamp(b.reef + (k === ']' ? 1 : -1), 0, 3); b.reefSel = String(r); document.querySelectorAll('#reefs button').forEach(x => x.classList.toggle('on', x.dataset.r === String(r))); say(`Reefs set by hand: ${r ? r + ' reef' + (r > 1 ? 's' : '') : 'full main'}. Auto is under Boat.`); }
+  else if (lk === 's') { b.sailSel = 'auto'; document.querySelectorAll('#sails button').forEach(x => x.classList.toggle('on', x.dataset.sail === 'auto')); say('Sail choice: automatic.'); }
+  else if (k === '+' || k === '=' || k === '-' || k === '_') { const i = SPEEDS.indexOf(sim.speed), j = clamp((i < 0 ? 6 : i) + (k === '+' || k === '=' ? 1 : -1), 0, SPEEDS.length - 1); setSpeed(SPEEDS[j]); }
+  else if (k >= '1' && k <= '5') setView(VIEWS[+k - 1]);
+  else if (lk === 'n') $('fcgo').click();
+  else if (lk === 'f') setFollow(!view.follow); else if (lk === 'c') $('whole').click();
+  else if (lk === 'p') $('p-big').click();
+  else if (k === 'Tab') { const ks = Object.keys(TABS), i = ks.indexOf(tab); showTab(ks[(i + (e.shiftKey ? ks.length - 1 : 1)) % ks.length]); }
+  else return false;
+  return true;
+}
+window.addEventListener('keydown', e => { if (keyNav(e)) e.preventDefault(); }, true);
+$('keysbtn').onclick = () => $('keys').style.display = 'flex'; $('keysclose').onclick = () => $('keys').style.display = 'none';
+
+// ---------- Survey and sharing ----------
+const svAns = {};
+document.querySelectorAll('#survey .q').forEach(q => {
+  const opts = q.dataset.opts ? q.dataset.opts.split('|') : ['1', '2', '3', '4', '5'], row = document.createElement('div'); row.className = 'row';
+  opts.forEach(o => { const bt = document.createElement('button'); bt.textContent = o; bt.onclick = () => { svAns[q.dataset.q] = o; row.querySelectorAll('button').forEach(y => y.classList.toggle('on', y === bt)); }; row.appendChild(bt); });
+  q.appendChild(row);
+});
+async function sendText(text, note, ok1) {
+  let ok = false;
+  try { if (navigator.share && view.touch) { await navigator.share({ text }); ok = true; } } catch (e) {}
+  if (!ok) try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  $(note).textContent = ok ? ok1 : 'Could not copy automatically. Select the text in the box and copy it.';
+  return ok;
+}
+$('svsend').onclick = async () => {
+  const Q = [...document.querySelectorAll('#survey .q')].map(q => `${q.firstChild.textContent.trim()} ${svAns[q.dataset.q] || '(no answer)'}`);
+  const b = player, text = `Two-Handed survey (${VERSION})\n\n${Q.join('\n')}\nIdeas: ${$('svidea').value.trim() || '(none)'}\n\n--\nRace: ${race.title} Boat: ${rig.name}, crew of ${watch.size}. ${b.done ? 'Finished in ' + hms(b.finishT - sim.start) : 'Sailed ' + hms(sim.t - sim.start)}, ${b.log.toFixed(0)} nm. Realism ${realOn() ? 'full' : 'relaxed'}. Screen ${innerWidth}×${innerHeight}${view.touch ? ', touch' : ''}.`;
+  const ok = await sendText(text, 'svnote', 'Copied. Paste it into a message to whoever sent you the link. Thank you.');
+  if (!ok) { $('svidea').value = text; $('svidea').select(); }
+};
+document.querySelectorAll('.sharebtn').forEach(x => x.onclick = async () => {
+  const url = 'https://rossfarrow83.github.io/two-handed-play/', text = 'Two-Handed: an offshore racing simulator for crews of two, on real charts with real wind and tide. ' + url;
+  try { if (navigator.share) { await navigator.share({ title: 'Two-Handed', text, url }); return; } } catch (e) { return; }
+  try { await navigator.clipboard.writeText(text); say('Link to the game copied: paste it to a friend.'); } catch (e) { say('Share this link: ' + url); }
+});
+function surveyOpen(only) { $('resmain').style.display = only ? 'none' : ''; $('again').style.display = only ? 'none' : ''; $('result').style.display = 'flex'; if (only && sim.speed) setSpeed(0); }
+$('survopen').onclick = () => surveyOpen(true);
+$('resclose').onclick = () => $('result').style.display = 'none';
+
 // ---------- Welcome and feedback ----------
 $('ver').textContent = VERSION + '.';
 $('about').onclick = () => { $('welcome').style.display = 'flex'; if (sim.speed) setSpeed(0); };
@@ -1403,7 +1609,7 @@ function frame(now) {
   let simDt = real * sim.speed;
   const cap = sim.speed > 1800 ? 120 : 20;
   while (simDt > 0) { const d = Math.min(cap, simDt); stepAll(d); simDt -= d; }
-  draw(); hud(); plotTick(now);
+  draw(); hud(); plotTick(now); if (!(frame.n = (frame.n || 0) + 1) || frame.n % 3 === 0) wheelDraw();
   if (viewMode !== 'chart' && window.Deck && Deck.ready) {
     const b = player, hr = (new Date(sim.t).getUTCHours() + new Date(sim.t).getUTCMinutes() / 60 + b.lon / 15 + 24) % 24;
     let rv = null, near = null, nd = 1e9;
@@ -1424,7 +1630,7 @@ sim = { t: Date.now(), start: Date.now(), speed: 0 }; player = newBoat(); crew =
 setTcc(); resize(); setFollow(true); say('Loading weather…');
 requestAnimationFrame(t => { last = t; frame(t); });
 let seen = true; try { seen = !!localStorage.getItem('th_seen'); localStorage.setItem('th_seen', '1'); } catch (e) {}
-setView('chart'); setRace(seen ? race.id : 'first'); if (!seen) $('welcome').style.display = 'flex';
+showTab('helm', true); setView('chart'); setRace(seen ? race.id : 'first'); if (!seen) $('welcome').style.display = 'flex';
 })();
 
 // Phone: the ▤ button swaps the control panel between small and large.
