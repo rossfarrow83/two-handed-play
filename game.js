@@ -424,11 +424,44 @@ function currentAt(lat, lon, t) {
 }
 function waveAt(lat, lon, t) { return WX.live && !setWx() && WX.wave ? sample(WX.wave, WX.wave.H, lat, lon, t) : 0; }
 
+// ---------- Forecast: what the laptop shows and the router uses ----------
+// The wind the boat sails in is the loaded data. The forecast on board is that wind with an error that grows with how far
+// ahead it looks from the model run it came from: features arrive early or late, and the direction and strength drift.
+// At three days ahead the error reaches about 3 hours, 18 degrees and 22 per cent. These sizes are first guesses.
+// Model runs are at 00, 06, 12 and 18 UTC and can be downloaded five hours later. Each run has its own errors.
+let viewMode = 'chart';
+const fc = { issued: 0, seed: 1, n: 0 };
+const realOn = () => !race.guided && $('real').value === 'full';
+const fcOn = () => realOn() && !breeze;
+const fcLatest = t => Math.floor((t - 5 * 3600e3) / 21600e3) * 21600e3;
+function fcNoise(k, lat, lon, t) {
+  const s = fc.seed * 12.9898 + k * 78.233, h = t / 3600e3;
+  return 0.6 * Math.sin(lat * 0.9 + s) * Math.cos(lon * 0.6 + s * 1.7 + h / 31) + 0.4 * Math.sin(h / 17 + s * 2.3 + lon * 0.25);
+}
+function fcWindAt(lat, lon, t) {
+  if (!fcOn()) return windAt(lat, lon, t);
+  const g = clamp((t - fc.issued) / 3600e3, 0, 120) / 72;
+  const w = windAt(lat, lon, t + 3 * 3600e3 * g * fcNoise(1, lat, lon, t));
+  const a = 18 * g * fcNoise(2, lat, lon, t) * D2R, k = 1 + 0.22 * g * fcNoise(3, lat, lon, t), ca = Math.cos(a), sa = Math.sin(a);
+  return { u: (w.u * ca - w.v * sa) * k, v: (w.u * sa + w.v * ca) * k };
+}
+function fcGet(quiet) {
+  const l = fcLatest(sim.t); if (l <= fc.issued && !quiet) return false;
+  fc.issued = l; fc.seed = 1 + Math.random() * 1000; fc.n++; nav.dirty = true;
+  if (!quiet) { logEv(`Forecast downloaded: ${utc(l).slice(0, 12)} run.`); say(`New forecast on board: the ${utc(l).slice(0, 12)} run. Re-route to use it.`); }
+  return true;
+}
+const utc = t => new Date(t).toUTCString().slice(5, 22).replace(/ 20\d\d/, '') + ' UTC';
+// At the chart table: only in the Below view, with realism on, and not on a fully crewed boat (which carries a navigator).
+const below = () => viewMode === 'chart' && realOn() && !crewed();
+const skipBelow = () => below() && crew[0] && crew[0].up && crew.filter(c => c.up).length === 1;      // the only person on watch is at the laptop
+
 // ---------- Weather router (isochrones) ----------
 // Sails best sail at every angle, uses forecast wind and tide, keeps to water deeper than MIN_DEPTH.
 // Ignores the time lost in tacks, gybes and sail changes.
 const tick = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
-async function routeLeg(o, t0, tgt, R, alive, rg) {
+async function routeLeg(o, t0, tgt, R, alive, rg, wf, lim) {
+  wf = wf || windAt;
   let front = [{ lat: o.lat, lon: o.lon, t: t0, par: null }], t = t0;
   const span = distNm(o, tgt), tab = speedTable(rg);
   // Legs under 400 nm use flat-chart distance and bearing for ranking candidates: a few times faster than great-circle maths
@@ -441,8 +474,9 @@ async function routeLeg(o, t0, tgt, R, alive, rg) {
     const dtH = (it < 12 || dmin < 20) ? 0.25 : (race.ocean && it > 40 && dmin > 300) ? 3 : 0.75;
     const sect = new Map(), close = new Map(); let arr = null;
     for (const p of front) {
-      const w = windAt(p.lat, p.lon, t), c = currentAt(p.lat, p.lon, t);
+      const w = wf(p.lat, p.lon, t), c = currentAt(p.lat, p.lon, t);
       const au = w.u - c.u, av = w.v - c.v, tws = Math.hypot(au, av), twd = norm360(Math.atan2(-au, -av) * R2D);
+      if (lim && it > 0 && (tws > lim.w || waveAt(p.lat, p.lon, t) > lim.h)) continue;      // over the navigator's limits: no way on through here
       const bt = bearing(p, tgt), cl = Math.cos(p.lat * D2R);
       const tx = (tgt.lon - p.lon) * 60 * cl, ty = (tgt.lat - p.lat) * 60;
       for (let k = -22; k <= 22; k++) {
@@ -460,6 +494,7 @@ async function routeLeg(o, t0, tgt, R, alive, rg) {
         const q = { lat: p.lat + sy / 60, lon: p.lon + sx / (60 * cl), par: p };
         if (shallow(q.lat, q.lon)) continue;
         const d0 = dist(o, q), dT = dist(q, tgt);
+        if (lim && lim.d > MIN_DEPTH && d0 > 3 && dT > 3 && depthAt(q.lat, q.lon) < lim.d) continue;
         if (dT > span * 1.4 + 40) continue;
         const key = Math.floor(brg(o, q) * 2), cur = sect.get(key);
         let ok = -1;
@@ -478,11 +513,11 @@ async function routeLeg(o, t0, tgt, R, alive, rg) {
   }
   return null;
 }
-async function routeVia(from, t0, legs, alive, say, rg) {
+async function routeVia(from, t0, legs, alive, say, rg, wf, lim) {
   let pts = [{ lat: from.lat, lon: from.lon, t: t0, k: 0 }], t = t0, o = from;
   for (let i = 0; i < legs.length; i++) {
     say && say(`Computing best route: leg ${i + 1} of ${legs.length}…`);
-    const leg = await routeLeg(o, t, legs[i], legs[i].r, alive, rg);
+    const leg = await routeLeg(o, t, legs[i], legs[i].r, alive, rg, wf, lim);
     if (!leg) return null;
     pts = pts.concat(leg.slice(1).map(q => Object.assign(q, { k: i }))); o = leg[leg.length - 1]; t = o.t;
   }
@@ -509,7 +544,7 @@ const CREW_NAMES = ['Skipper', 'Co-skipper'];
 let crew = [];
 const watch = { mode: 'A', rotate: 3, lastSwap: 0, helm: 'hand', size: 2, tired: false };
 // Nobody hand-steers to collapse: below 45% the helm hands over to the autopilot, and takes the wheel back above 65%.
-const handNow = () => watch.helm === 'hand' && !watch.tired;
+const handNow = () => watch.helm === 'hand' && !watch.tired && !skipBelow();
 const crewed = () => watch.size === 8;
 function newCrew() { return (crewed() ? ['Port watch (4)', 'Starboard watch (4)'] : CREW_NAMES.slice(0, watch.size)).map(n => ({ name: n, energy: 90, up: true, forced: false })); }
 function applyWatch() {
@@ -521,7 +556,7 @@ function crewState() {
   const up = crew.filter(c => c.up);
   if (!up.length) return { f: 0.92, n: 0, e: 0 };                      // nobody on deck: autopilot alone
   const e = up.reduce((a, c) => a + c.energy, 0) / up.length;
-  let f = handNow() ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2) f += 0.02; if (crewed()) f += 0.03;      // weight on the rail, constant trimming
+  let f = handNow() ? 0.975 + 0.035 * sk('helm') : camp.mods.pilot ? 0.985 : 0.97; if (up.length === 2 && !below()) f += 0.02; if (crewed()) f += 0.03; if (skipBelow()) f -= 0.02;       // nobody trimming while the watch is at the laptop      // weight on the rail, constant trimming
   f *= e > 60 ? 1 : e > 20 ? 0.90 + 0.10 * (e - 20) / 40 : 0.80 + 0.10 * e / 20;
   return { f, n: up.length, e };
 }
@@ -551,7 +586,8 @@ function crewStep(dt) {
     if (c.up) {
       c.energy -= (i === helm ? 6 : 2.5) * rough * h * (crewed() ? 0.5 : 1) * (1.2 - 0.4 * sk('stam'));
       if (c.energy <= 0) { c.energy = 0; c.forced = true; c.up = false; say(`${c.name} is exhausted and out cold. The boat is short-handed until they recover.`); }
-    } else c.energy = Math.min(100, c.energy + rest * h);
+    } else if (i === 0 && below()) c.energy = Math.max(0, c.energy - 1 * h);      // off watch but at the laptop: awake, not resting
+    else c.energy = Math.min(100, c.energy + rest * h);
   });
 }
 function buildCrewBox() {
@@ -638,26 +674,38 @@ async function reset() {
   $('i-course').textContent = race.title;
   const sp = rig.spec, kite = sp && (sp.asym || sp.sym);
   $('i-pol').textContent = rig.pol ? `Polar and dimensions: median of ${rig.poln} public ORC certificates for this design.` + (sp ? ` Length ${sp.loa} m, beam ${sp.beam} m, draft ${sp.draft} m, ${Math.round(sp.dspl).toLocaleString('en-GB')} kg sailing. Main ${sp.main} m², jib ${sp.jib} m²${kite ? ', largest kite ' + kite + ' m²' : ''}.` : '') : 'Polar and dimensions: illustrative placeholders, no public measured data for this design.';
+  nav.fast = nav.safe = null; plan.seq = []; plan.edit = false; planUi(); logb.length = 0; nav.lastLog = now; $('fch').value = 0; nav.h = 0;
+  fc.issued = 0; fc.n = 0; { const t = sim.t; fc.issued = fcLatest(t); fc.seed = 1 + Math.random() * 1000; }
   const r = await routeVia(race.start, now, legsFrom(player), () => my === token, say);
   if (my !== token) return;
   ghostRoute = r;
+  let fr = null;
+  if (fcOn() && r) { say('Routing on the forecast you have on board…'); fr = await routeVia(race.start, now, legsFrom(player), () => my === token, null, null, fcWindAt); if (my !== token) return; }
+  if (fr) { fr.leg0 = 0; fr.kind = 'fast'; fr.made = now; nav.fast = myRoute = fr; }
   if (r && r.pts.length > 3) player.hdg = bearing(r.pts[0], r.pts[3]);
   const w00 = windAt(race.start.lat, race.start.lon, now), w0 = Math.hypot(w00.u, w00.v);
   const wEnd = WX.live && !setWx() ? (WX.wind.t0 || WX.t0) + (WX.wind.U.length - 1) * WX.wind.dt * 3600e3 : Infinity, held = r && r.eta > wEnd;
   say((breeze ? `Set breeze: ${breeze[2]}, no tide. ` : past ? `Wind of ${race.past.label}, as it was (ERA5 reanalysis). No waves or tide. ` : WX.live ? `Live forecast: wind${WX.wave ? ', waves' : ''}${WX.sea ? ' and tide' : ', no tide data'}. ` : 'No live weather: made-up south-westerly, no tide. ') +
-    (r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
+    (fr ? `Your router's route on the forecast on board: ${hms(fr.eta - now)}, the orange dashed line. Forecasts are wrong in places: download new ones at the laptop and route again.` : r ? `Best route on this forecast: ${hms(r.eta - now)}. The grey boat sails it.` : 'No route found on this forecast.') +
     (w0 < 5 && !past ? ` Light air at the start: ${w0.toFixed(0)} kn of wind, so the boat will be slow. For more breeze pick a later start under Race.` : '') +
     (held ? ` The wind forecast ends after ${Math.round((wEnd - now) / 86400e3)} days; the rest uses the last forecast, held.` : ''));
-  sim.start = sim.t = watch.lastSwap = past || Date.now() + off; if (r) { const sh = sim.t - now; r.pts.forEach(p => p.t += sh); r.eta += sh; }
-  setSpeed(race.guided ? 0 : race.training ? 60 : 600); buildFleet(my); coachStart();
+  sim.start = sim.t = watch.lastSwap = past || Date.now() + off; { const sh = sim.t - now; for (const q of [r, fr]) if (q) { q.pts.forEach(p => p.t += sh); q.eta += sh; if (q.made) q.made += sh; } fc.issued = fcLatest(sim.t); nav.lastLog = sim.t; }
+  planReset(); logEv('Start.'); nav.dirty = true;
+  setSpeed(0); if (!race.guided) $('status').textContent += ' Paused at the start line: pick a speed under Time to go.'; buildFleet(my); coachStart();
 }
-async function routeMe() {
+async function routeMe(kind) {
+  kind = kind === 'safe' ? 'safe' : 'fast';
   const my = token, b = player, wasSpeed = sim.speed; setSpeed(0);
-  const r = await routeVia(b, sim.t, legsFrom(b), () => my === token, say);
+  const lim = kind === 'safe' ? { w: +$('lw').value || 99, h: +$('lh').value || 99, d: +$('ld').value || 0 } : null;
+  const r = await routeVia(b, sim.t, legsFrom(b), () => my === token, say, null, fcWindAt, lim);
   if (my !== token) return;
-  if (r) r.leg0 = b.leg;
-  myRoute = r;
-  say(r ? `Your best route from here: ${hms(r.eta - sim.t)} to the finish. Orange dashed line.` : 'No route found from here.');
+  if (r) { r.leg0 = b.leg; r.kind = kind; r.made = sim.t; r.lim = lim; }
+  nav[kind] = r; nav.dirty = true;
+  // The new route goes to the autopilot when it replaces one of the same kind, or there is none. Otherwise it waits in the table.
+  const go = r && (!myRoute || myRoute.kind === kind);
+  if (go) myRoute = r;
+  say(r ? `Route ${kind === 'safe' ? 'within your limits' : 'on the forecast on board'}: ${hms(r.eta - sim.t)} to the finish.` + (go ? ' Sent to the autopilot.' : ' Press Sail it in the Route table to use it.') : kind === 'safe' ? 'No route within those limits. Relax a limit and try again.' : 'No route found from here.');
+  if (r) logEv(`Routed (${kind === 'safe' ? 'within limits' : 'fastest'}): ${hms(r.eta - sim.t)} to the finish.`);
   setSpeed(wasSpeed || 600);
 }
 // Follow-route steering: aim at the next point of the orange route (or the grey one if none), never closer than 40° to the wind.
@@ -704,7 +752,7 @@ function routeHdg(b, r, twd, tws, c) {
     return true;
   };
   if (!b.aground) b.bad = []; else if (b.tryH != null) (b.bad = b.bad || []).push(b.tryH);      // headings the chart has just refused
-  const refused = x => b.aground && b.bad.some(y => Math.abs(norm180(x - y)) < 8);
+  const refused = x => b.aground && (b.bad || []).some(y => Math.abs(norm180(x - y)) < 8);
   if (sim.t < b.avT && !b.aground && clear(b.avH, true)) return b.tryH = b.avH;
   // Boxed in (a narrow bay or a harbour approach): a second pass looks only a cable or two ahead, so the boat can always work its way out.
   // b.aground: the last step was refused (a sliver of shoal between two sample points), so the straight line is not clear whatever the samples say.
@@ -729,7 +777,7 @@ function physics(b, dt) {
   const au = w.u - c.u, av = w.v - c.v;               // wind over the water
   const tws = Math.hypot(au, av), twd = norm360(Math.atan2(-au, -av) * R2D);
   if (b.mode === 'twa') b.hdg = norm360(twd - b.twaLock);
-  if (b.mode === 'route') { const r = myRoute || ghostRoute; if (r) b.hdg = routeHdg(b, r, twd, tws, c); }
+  if (b.mode === 'route') { const r = myRoute || (realOn() ? null : ghostRoute); if (r) b.hdg = routeHdg(b, r, twd, tws, c); }
   const twa = norm180(twd - b.hdg);
   const cs = crewState(), slow = cs.e < 60 ? 1 + (60 - cs.e) / 60 : 1;
   const noC0 = !!camp.mods.nocode0, manF = 1.25 - 0.5 * sk('man');
@@ -763,10 +811,10 @@ function physics(b, dt) {
 function stepAll(dt) {
   sim.t += dt * 1000;
   if (player.done) return;
-  crewStep(dt); physics(player, dt);
+  crewStep(dt); physics(player, dt); navStep();
   const M = race.marks, m = M[player.leg], d = distNm(player, m);
   if (player.leg === M.length - 1) { if (d < m.pr) { player.done = true; player.finishT = sim.t; finish(); } }
-  else if (m.via ? (d < m.r || distNm(player, M[player.leg + 1]) < distNm(m, M[player.leg + 1])) : d < m.pr) player.leg++;
+  else if (m.via ? (d < m.r || distNm(player, M[player.leg + 1]) < distNm(m, M[player.leg + 1])) : d < m.pr) { player.leg++; logEv(`${m.name} rounded.`); planTrim(); }
 }
 const hms = ms => { const s = Math.max(0, Math.floor(ms / 1000)), d = Math.floor(s / 86400); return (d ? d + 'd ' : '') + String(Math.floor(s % 86400 / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 function finish() {
@@ -808,8 +856,8 @@ function boatShape(lat, lon, hdg, col) {
   ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(6, 8); ctx.lineTo(-6, 8); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.restore();
 }
-function routeLine(r, col, dash, t0) {
-  ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
+function routeLine(r, col, dash, t0, wid) {
+  ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = wid || 2; ctx.beginPath();
   r.pts.forEach((p, i) => { const [x, y] = px(p.lat, p.lon); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
   ctx.stroke(); ctx.setLineDash([]);
   const st = r.eta - t0 > 6 * 86400e3 ? 24 : 12;
@@ -826,16 +874,20 @@ function mark(m, text, rNm) {
 function draw() {
   if (view.follow) { const [x, y] = px(player.lat, player.lon); if (Math.hypot(x - CW / 2, y - CH / 2) > 3) map.setView([player.lat, player.lon], map.getZoom(), { animate: false }); }
   ctx.clearRect(0, 0, CW, CH);
+  const vt = sim.t + nav.h * 3600e3, hide = realOn() && !player.done;      // the laptop can look ahead; the best route in hindsight stays hidden until the finish
   if (layers.tide && WX.live) for (let y = 24; y < CH; y += 46) for (let x = 24; x < CW; x += 46) {
-    const p = unpx(x, y), c = currentAt(p.lat, p.lon, sim.t), s = Math.hypot(c.u, c.v);
+    const p = unpx(x, y), c = currentAt(p.lat, p.lon, vt), s = Math.hypot(c.u, c.v);
     if (s > 0.15 && depthAt(p.lat, p.lon) > 0) arrow(x, y, Math.atan2(c.u, c.v), clamp(s * 10, 6, 36), '#0077b6', 1.6);
   }
   if (layers.wind) for (let y = 50; y < CH; y += 72) for (let x = 50; x < CW; x += 72) {
-    const p = unpx(x, y), w = windAt(p.lat, p.lon, sim.t), s = Math.hypot(w.u, w.v);
+    const p = unpx(x, y), w = fcWindAt(p.lat, p.lon, vt), s = Math.hypot(w.u, w.v);
     arrow(x, y, Math.atan2(w.u, w.v), 22, windCol(s), 2.2); label(s.toFixed(0), x + 9, y + 13, windCol(s));
   }
-  if (layers.route && ghostRoute) routeLine(ghostRoute, '#555', [], sim.start);
-  if (layers.route && myRoute) routeLine(myRoute, '#e8590c', [7, 5], myRoute.pts[0].t);
+  if (layers.route && ghostRoute && !hide) routeLine(ghostRoute, '#555', [], sim.start);
+  if (layers.route) for (const k of ['fast', 'safe']) if (nav[k] && nav[k] !== myRoute) routeLine(nav[k], KCOL[k], [3, 6], nav[k].pts[0].t, 1.2);
+  if (layers.route && myRoute) routeLine(myRoute, KCOL[myRoute.kind] || '#e8590c', [7, 5], myRoute.pts[0].t);
+  if (layers.route && plan.seq.some(q => !q.mark) && (!myRoute || myRoute.kind !== 'plan' || plan.edit)) { const pr = planRoute(); routeLine(pr, pr.shoal ? '#d7263d' : KCOL.plan, [2, 4], sim.t, 2); }
+  if (nav.h > 0) { label(`Forecast for ${utc(vt)} (+${nav.h} h)`, 14, CH - 78, '#c2185b'); if (myRoute && vt < myRoute.eta) { const q = along(myRoute, vt), [x, y] = px(q.lat, q.lon); ctx.strokeStyle = '#c2185b'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.stroke(); label('you, on this route', x + 11, y + 4, '#c2185b'); } }
   mark(race.start, 'Start', 0.3); race.marks.forEach(m => mark(m, m.name, m.pr || m.r));
   if (player.track.length) {
     ctx.strokeStyle = '#e8590c'; ctx.lineWidth = 2.5; ctx.beginPath();
@@ -843,7 +895,7 @@ function draw() {
     const [x, y] = px(player.lat, player.lon); ctx.lineTo(x, y); ctx.stroke();
   }
   for (const f of fleet) { const s = fleetState(f); boatShape(s.lat, s.lon, s.hdg, CLS[f.cls].col); const [x, y] = px(s.lat, s.lon); label(f.name, x + 9, y + 4, CLS[f.cls].col); }
-  if (ghostRoute) { const g = along(ghostRoute, sim.t); boatShape(g.lat, g.lon, g.hdg, '#8a8f94'); }
+  if (ghostRoute && !hide) { const g = along(ghostRoute, sim.t); boatShape(g.lat, g.lon, g.hdg, '#8a8f94'); }
   const [bx, by] = px(player.lat, player.lon);
   ctx.strokeStyle = 'rgba(232,89,12,.7)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(bx, by);
   ctx.lineTo(bx + Math.sin(player.hdg * D2R) * 80, by - Math.cos(player.hdg * D2R) * 80); ctx.stroke();
@@ -899,7 +951,7 @@ function hud() {
   $('i-wav').textContent = waveAt(b.lat, b.lon, sim.t).toFixed(1);
   const d = depthAt(b.lat, b.lon); $('i-dep').textContent = d < 0 ? '–' : d >= 255 ? '255+' : d;
   $('i-dep').style.color = d >= 0 && d < 10 ? '#ff6b6b' : '';
-  $('i-best').textContent = ghostRoute ? hms(ghostRoute.eta - sim.start) : '–';
+  $('i-best').textContent = realOn() && !b.done ? 'at finish' : ghostRoute ? hms(ghostRoute.eta - sim.start) : '–';
   $('i-eta').textContent = myRoute ? hms(Math.max(0, myRoute.eta - sim.t)) : '–';
   $('i-leg').textContent = `Mark ${b.leg + 1} of ${race.marks.length}: ${tgt.name} (${tgt.via ? 'leave to port' : 'pass within ' + tgt.pr + ' nm'}). Sailed ${b.log.toFixed(0)} nm, ${b.done ? 0 : dtfOf(b).toFixed(0)} nm to the finish.`;
   $('i-sail').textContent = `Flying: ${SAILS[b.sail].name}` + (sim.t < b.penUntil ? ' (manoeuvre in progress, boat slowed)' : '') + `. Best for this angle: ${SAILS[bestSail(b.tws, b.twa, camp.mods.nocode0)].name}.`;
@@ -910,7 +962,8 @@ function hud() {
     $('cs' + i).textContent = (c.forced ? 'out cold' : c.up ? 'on watch' : 'resting') + ' · ' + c.energy.toFixed(0) + '%';
     const bar = $('cb' + i); bar.style.width = c.energy + '%'; bar.style.background = c.energy > 60 ? '#51cf66' : c.energy > 25 ? '#fcc419' : '#ff6b6b';
   });
-  $('i-crew').textContent = `Boat is sailing at ${(cs.f * 100).toFixed(0)}% of its polar` + (cs.n === 0 ? ': nobody on deck, autopilot only, no sail changes.' : cs.n === 2 ? ', both on deck.' : handNow() ? ', one hand steering.' : ', one on watch with the autopilot.');
+  $('i-crew').textContent = `Boat is sailing at ${(cs.f * 100).toFixed(0)}% of its polar` + (cs.n === 0 ? ': nobody on deck, autopilot only, no sail changes.' : cs.n === 2 ? ', both on deck.' : handNow() ? ', one hand steering.' : ', one on watch with the autopilot.') + (skipBelow() ? ' The watch is below at the laptop: nobody is trimming.' : '');
+  if (hud.n % 20 === 1) navHud();
   $('clock').textContent = new Date(sim.t).toUTCString().slice(5, 22) + ' UTC';
   const m = $('msg'); m.style.display = b.aground ? 'block' : 'none';
   if (b.aground) m.textContent = depthAt(b.lat, b.lon) < 0 ? 'Edge of the chart. Turn back.' : 'Aground: under 3 m ahead. Steer for deeper water.';
@@ -946,9 +999,8 @@ document.querySelectorAll('#size button').forEach(x => x.onclick = () => { watch
 $('rot').onchange = e => watch.rotate = +e.target.value;
 $('boat').innerHTML = Object.keys(FLEET).filter(k => !FLEET[k].ai).map(k => `<option value="${k}"${FLEET[k] === rig ? ' selected' : ''}>${FLEET[k].name}</option>`).join('');
 $('boat').onchange = e => { rig = FLEET[e.target.value]; setTcc(); if (window.Deck) Deck.setBoat(rig); reset(); };
-let viewMode = 'chart';
 function setView(v) {
-  viewMode = v; $('deck').style.display = v === 'chart' ? 'none' : 'block'; $('legend').style.display = v === 'chart' ? '' : 'none';
+  viewMode = v; $('s-nav').style.display = v === 'chart' ? '' : 'none'; plotShow(v === 'helm' || v === 'cockpit'); planMarkers(); $('deck').style.display = v === 'chart' ? 'none' : 'block'; $('legend').style.display = v === 'chart' ? '' : 'none';
   document.querySelectorAll('#views button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
   if (v !== 'chart' && window.Deck) { if (!Deck.ready) { Deck.setBoat(rig); Deck.init($('deck')); } Deck.setMode(v); Deck.resize(); }
 }
@@ -956,7 +1008,7 @@ document.querySelectorAll('#views button[data-v]').forEach(x => x.onclick = () =
 $('snd').onclick = e => { if (!window.Deck) return; const on = Deck.sound(!e.target.classList.contains('on')); e.target.classList.toggle('on', on); };
 window.addEventListener('resize', () => window.Deck && Deck.resize());
 $('prepreset').onclick = () => { camp = newCamp(); saveCamp(); setTcc(); reset(); };
-$('restart').onclick = reset; $('again').onclick = reset; $('routeme').onclick = routeMe;
+$('restart').onclick = reset; $('again').onclick = reset; $('routeme').onclick = () => routeMe('fast'); $('routesafe').onclick = () => routeMe('safe');
 $('follow').onclick = () => setFollow(!view.follow);
 $('whole').onclick = () => { setFollow(false); map.fitBounds(race.bounds); };
 function applySizes() {
@@ -978,10 +1030,10 @@ async function setRace(id) {
   if (race === R) reset();
 }
 $('race').onchange = e => setRace(e.target.value);
-$('startoff').onchange = reset;
+$('startoff').onchange = reset; $('real').onchange = reset;
 $('wxmode').onchange = () => setRace(race.id);
 map.on('dragstart', () => setFollow(false));
-map.on('click', e => { setMode('hdg'); player.hdg = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
+map.on('click', e => { if (plan.edit) return planAdd(e.latlng.lat, e.latlng.lng); setMode('hdg'); player.hdg = bearing(player, { lat: e.latlng.lat, lon: e.latlng.lng }); });
 map.on('resize', resize);
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
@@ -990,6 +1042,225 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('resize', resize);
 
+// ---------- Navigation station (the laptop below) ----------
+const VERSION = 'Prototype 0.6, December 2026';
+const KCOL = { fast: '#e8590c', safe: '#9c36b5', plan: '#1c7ed6' }, KNAME = { fast: 'Router: fastest', safe: 'Router: within limits', plan: 'My own route' };
+const nav = { h: 0, fast: null, safe: null, tab: 'wx', dirty: true, lastLog: 0 };
+const plan = { seq: [], edit: false, markers: [] };
+const logb = [];
+function logEv(txt) { if (!sim) return; logb.push({ t: sim.t, txt }); if (logb.length > 400) logb.shift(); nav.dirty = true; }
+const dm = (v, pos, neg, w) => { const a = Math.abs(v), d = Math.floor(a); return String(d).padStart(w, '0') + '°' + ((a - d) * 60).toFixed(1).padStart(4, '0') + "'" + (v >= 0 ? pos : neg); };
+const posTxt = b => dm(b.lat, 'N', 'S', 2) + ' ' + dm(b.lon, 'E', 'W', 3);
+function navStep() {      // the hourly line in the log
+  if (sim.t - nav.lastLog < 3600e3) return; nav.lastLog = sim.t; const b = player;
+  logEv(`${posTxt(b)} · course ${deg(b.hdg)} · ${b.bsp.toFixed(1)} kn · wind ${deg(b.twd)} ${b.tws.toFixed(0)} kn · ${SAILS[b.sail].name} · log ${b.log.toFixed(0)} nm`);
+}
+// Best angles to the wind for making ground upwind and downwind, from the boat's own polar.
+function vmgAngles(tws) {
+  let up = 42, uv = 0, dn = 150, dv = 0;
+  for (let a = 30; a <= 60; a++) { const v = bestSpeed(tws, a) * Math.cos(a * D2R); if (v > uv) { uv = v; up = a; } }
+  for (let a = 120; a <= 178; a++) { const v = -bestSpeed(tws, a) * Math.cos(a * D2R); if (v > dv) { dv = v; dn = a; } }
+  return { up, uv, dn, dv };
+}
+// Time to sail a straight line on the forecast: best speed on the bearing, or the made-good speed of tacking or gybing down it.
+function planRoute() {
+  const tab = speedTable(), pts = [{ lat: player.lat, lon: player.lon, t: sim.t, k: 0 }]; let t = sim.t, o = player, shoal = false;
+  for (const it of plan.seq) {
+    const d = distNm(o, it), n = clamp(Math.ceil(d / 3), 1, 40), k = it.leg - player.leg;
+    if (!segClear(o, it)) shoal = true;
+    for (let i = 1; i <= n; i++) {
+      const f = (i - 0.5) / n, lat = o.lat + (it.lat - o.lat) * f, lon = o.lon + (it.lon - o.lon) * f;
+      const w = fcWindAt(lat, lon, t), c = currentAt(lat, lon, t), au = w.u - c.u, av = w.v - c.v, tws = Math.hypot(au, av), twd = norm360(Math.atan2(-au, -av) * R2D);
+      const br = bearing(o, it), a = Math.abs(norm180(twd - br));
+      let v = a < 42 ? fastSpeed(tab, tws, 42) * Math.cos(42 * D2R) / Math.cos(a * D2R) : a > 160 ? fastSpeed(tab, tws, 160) * Math.cos(20 * D2R) / Math.cos((180 - a) * D2R) : fastSpeed(tab, tws, a);
+      v = Math.max(0.3, v + c.u * Math.sin(br * D2R) + c.v * Math.cos(br * D2R));
+      t += d / n / v * 3600e3;
+      pts.push({ lat: o.lat + (it.lat - o.lat) * i / n, lon: o.lon + (it.lon - o.lon) * i / n, t, k });
+    }
+    o = it;
+  }
+  return { pts, eta: t, leg0: player.leg, kind: 'plan', made: sim.t, shoal };
+}
+function routeStats(r) {
+  let d = 0, mw = 0, beat = 0, light = 0; const p = r.pts;
+  for (let i = 1; i < p.length; i++) {
+    const a = p[i - 1], b = p[i], h = (b.t - a.t) / 3600e3, w = fcWindAt(a.lat, a.lon, a.t), s = Math.hypot(w.u, w.v);
+    d += distNm(a, b); mw = Math.max(mw, s); if (Math.abs(norm180(norm360(Math.atan2(-w.u, -w.v) * R2D) - bearing(a, b))) < 50) beat += h; if (s < 6) light += h;
+  }
+  return { d, mw, beat, light };
+}
+function planReset() { plan.seq = race.marks.slice(player.leg).map((m, i) => ({ lat: m.lat, lon: m.lon, leg: player.leg + i, mark: true, name: m.name })); planUi(); }
+function planTrim() { plan.seq = plan.seq.filter(q => q.leg >= player.leg); planUi(); }
+function planAdd(lat, lon) {      // goes into the nearest stretch of the route
+  if (!plan.seq.length) planReset();
+  const all = [player].concat(plan.seq), cl = Math.cos(lat * D2R); let bi = 1, bd = 1e9;
+  for (let i = 1; i < all.length; i++) {
+    const a = all[i - 1], b = all[i], sx = (b.lon - a.lon) * cl, sy = b.lat - a.lat, l2 = sx * sx + sy * sy || 1e-9;
+    const f = clamp(((lon - a.lon) * cl * sx + (lat - a.lat) * sy) / l2, 0, 1), dd = Math.hypot((lon - a.lon) * cl - f * sx, lat - a.lat - f * sy);
+    if (dd < bd) { bd = dd; bi = i; }
+  }
+  plan.seq.splice(bi - 1, 0, { lat, lon, leg: plan.seq[bi - 1].leg }); planUi();
+}
+// Reduce a router route to a handful of waypoints per leg (the corners that matter), ready to drag about.
+function planFrom(r) {
+  if (!r) return; planReset(); const out = [];
+  const keep = (p, a, b, tol) => {
+    if (b - a < 2) return []; const cl = Math.cos(p[a].lat * D2R), sx = (p[b].lon - p[a].lon) * cl * 60, sy = (p[b].lat - p[a].lat) * 60, L = Math.hypot(sx, sy) || 1e-9; let m = 0, mi = -1;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs(((p[i].lon - p[a].lon) * cl * 60 * sy - (p[i].lat - p[a].lat) * 60 * sx) / L); if (d > m) { m = d; mi = i; } }
+    return m > tol ? keep(p, a, mi, tol).concat([mi], keep(p, mi, b, tol)) : [];
+  };
+  for (const mk of plan.seq.slice()) {
+    const k = mk.leg - (r.leg0 || 0), p = r.pts.filter(q => q.k === k); if (p.length < 3) { out.push(mk); continue; }
+    let len = 0; for (let i = 1; i < p.length; i++) len += distNm(p[i - 1], p[i]);
+    let tol = Math.max(0.25, len * 0.012), ids = keep(p, 0, p.length - 1, tol);
+    while (ids.length > 9) { tol *= 1.5; ids = keep(p, 0, p.length - 1, tol); }
+    // A straight line between two kept corners must not cut across a shoal or a headland the route went round: put points back until it does not.
+    for (let pass = 0; pass < 8; pass++) { const all = [0].concat(ids, [p.length - 1]), add = []; for (let i = 1; i < all.length; i++) if (all[i] - all[i - 1] > 1 && !segClear(p[all[i - 1]], p[all[i]])) add.push((all[i] + all[i - 1]) >> 1); if (!add.length) break; ids = ids.concat(add).sort((x, y) => x - y); }
+    // The plan runs through the centre of each mark, the router only to its edge: keep the router's own point either side where the centre is not in clear sight.
+    const wp = i => ({ lat: p[i].lat, lon: p[i].lon, leg: mk.leg }), first = ids.length ? ids[0] : p.length - 1, lastI = ids.length ? ids[ids.length - 1] : 0, prev = out.length ? out[out.length - 1] : player;
+    if (first > 0 && !segClear(prev, p[first])) out.push(wp(0));
+    for (const i of ids) if (distNm(p[i], player) > 0.3 || mk.leg > player.leg) out.push(wp(i));
+    if (lastI < p.length - 1 && !segClear(p[lastI], mk)) out.push(wp(p.length - 1));
+    out.push(mk);
+  }
+  plan.seq = out; planUi();
+}
+function planMarkers() {
+  plan.markers.forEach(m => m.remove()); plan.markers = [];
+  if (viewMode !== 'chart') return;
+  plan.seq.forEach((q, i) => {
+    if (q.mark) return;
+    const m = L.marker([q.lat, q.lon], { draggable: true, icon: L.divIcon({ className: '', html: '<div class="wp"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }) }).addTo(map);
+    m.on('drag', e => { const l = e.target.getLatLng(); q.lat = l.lat; q.lon = l.lng; });
+    m.on('dragend', () => { nav.dirty = true; planList(); });
+    m.on('click', () => { if (plan.edit) { plan.seq.splice(plan.seq.indexOf(q), 1); planUi(); } });
+    plan.markers.push(m);
+  });
+}
+function planList() {
+  const n = plan.seq.filter(q => !q.mark).length;
+  $('planlist').innerHTML = plan.edit ? `<b style="color:#4dabf7">Editing.</b> ${view.touch ? 'Tap' : 'Click'} the chart to add a waypoint, drag a blue dot to move it, ${view.touch ? 'tap' : 'click'} a dot to delete it. ${n} waypoint${n === 1 ? '' : 's'} plus the race marks.` : n ? `My route: ${n} waypoint${n === 1 ? '' : 's'} plus the race marks.` : 'No route of your own yet: the blue line would run mark to mark.';
+}
+function planUi() { $('planedit').classList.toggle('on', plan.edit); $('planedit').textContent = plan.edit ? 'Done editing' : 'Edit my own route'; $('map').style.cursor = plan.edit ? 'copy' : ''; planMarkers(); planList(); nav.dirty = true; }
+function sail(kind) {
+  const r = kind === 'plan' ? planRoute() : nav[kind]; if (!r) return;
+  myRoute = r; player.rt = null; setMode('route'); nav.dirty = true;
+  logEv(`Autopilot route: ${KNAME[kind].toLowerCase()}, ${hms(r.eta - sim.t)} to the finish.`); say(`${KNAME[kind]} sent to the autopilot. Following it.`);
+}
+function cmpTable() {
+  const rows = [];
+  for (const k of ['fast', 'safe', 'plan']) {
+    const r = k === 'plan' ? (plan.seq.length ? planRoute() : null) : nav[k]; if (!r) continue;
+    const st = routeStats(r), on = myRoute && myRoute.kind === k, age = (sim.t - r.made) / 3600e3;
+    rows.push(`<tr class="${on ? 'on' : ''}"><td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${KCOL[k]}"></i> ${KNAME[k]}${age > 0.5 ? `<br><span style="color:var(--dim)">worked out ${age.toFixed(0)} h ago</span>` : ''}${r.shoal ? '<br><b style="color:#ff6b6b">crosses shoal water or land</b>' : ''}</td><td>${utc(r.eta).slice(0, 12)}<br><span style="color:var(--dim)">in ${hms(Math.max(0, r.eta - sim.t)).replace(/:\d\d$/, '')}</span></td><td>${st.d.toFixed(0)}</td><td>${st.mw.toFixed(0)}</td><td>${st.beat.toFixed(0)}</td><td>${st.light.toFixed(0)}</td><td><button data-sail="${k}">${on && k !== 'plan' ? 'On' : 'Sail it'}</button></td></tr>`);
+  }
+  $('cmp').innerHTML = rows.length ? '<tr><th>Route</th><th>Finish</th><th>nm</th><th>Max kn</th><th>Beat h</th><th>Light h</th><th></th></tr>' + rows.join('') : '';
+  $('cmp').querySelectorAll('button').forEach(x => x.onclick = () => sail(x.dataset.sail));
+}
+function polarDraw() {
+  const c = $('polcv'), g = c.getContext('2d'), W = c.width, H = c.height, ox = 40, oy = H / 2, tw = Math.max(4, player.tws || 12);
+  let mx = 0; for (let a = 30; a <= 180; a += 5) mx = Math.max(mx, bestSpeed(Math.max(tw, 20), a)); const sc = (H / 2 - 30) / Math.ceil(mx);
+  g.clearRect(0, 0, W, H); g.font = '20px sans-serif'; g.lineWidth = 1;
+  for (let v = 2; v <= Math.ceil(mx); v += 2) { g.strokeStyle = '#1f4159'; g.beginPath(); g.arc(ox, oy, v * sc, -Math.PI / 2, Math.PI / 2); g.stroke(); g.fillStyle = '#8fa9ba'; g.fillText(v, ox - 30, oy - v * sc + 7); }
+  for (const a of [30, 60, 90, 120, 150]) { g.strokeStyle = '#1f4159'; g.beginPath(); g.moveTo(ox, oy); g.lineTo(ox + Math.sin(a * D2R) * (H / 2 - 20), oy - Math.cos(a * D2R) * (H / 2 - 20)); g.stroke(); g.fillStyle = '#8fa9ba'; g.fillText(a + '°', ox + Math.sin(a * D2R) * (H / 2 - 12), oy - Math.cos(a * D2R) * (H / 2 - 12) + 6); }
+  const curve = (t, col, wid) => { g.strokeStyle = col; g.lineWidth = wid; g.beginPath(); for (let a = 32; a <= 180; a += 2) { const v = bestSpeed(t, a) * sc, x = ox + Math.sin(a * D2R) * v, y = oy - Math.cos(a * D2R) * v; a === 32 ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke(); };
+  for (const t of [6, 10, 16, 24]) curve(t, windCol(t), 2);
+  curve(tw, '#fff', 4);
+  const a = Math.abs(player.twa), v = player.bsp * sc; g.fillStyle = '#ffb347'; g.beginPath(); g.arc(ox + Math.sin(a * D2R) * v, oy - Math.cos(a * D2R) * v, 9, 0, 7); g.fill();
+  const q = vmgAngles(tw);
+  $('polt').innerHTML = `${rig.name}. White: her best speed at every wind angle in the ${tw.toFixed(0)} kn you have now; the dot is you. Colours: 6, 10, 16 and 24 kn.<br>Upwind, sail at <b>${q.up}°</b> to the wind: ${bestSpeed(tw, q.up).toFixed(1)} kn through the water, ${q.uv.toFixed(1)} kn made good. Downwind, <b>${q.dn}°</b>: ${bestSpeed(tw, q.dn).toFixed(1)} kn, ${q.dv.toFixed(1)} kn made good.`;
+}
+function navHud() {
+  if (viewMode !== 'chart') return;
+  $('navcost').textContent = below() ? (crew[0].up ? (skipBelow() ? 'You are on watch and below: the autopilot has the helm and nobody is trimming.' : 'You are below; your co-skipper has the deck alone.') : 'This is your time off watch: at the laptop you are not resting.') + ' Go to Helm or Cockpit when you are done.' : realOn() ? 'A fully crewed boat carries a navigator: no cost for being here.' : '';
+  const on = fcOn(), l = fcLatest(sim.t), newer = on && l > fc.issued;
+  $('fcinfo').innerHTML = on ? `On board: the <b>${utc(fc.issued).slice(0, 12)}</b> run, ${((sim.t - fc.issued) / 3600e3).toFixed(0)} h old. ${newer ? '<b style="color:var(--acc)">A newer run is ready.</b>' : `Next run ready ${utc(l + 6 * 3600e3 + 5 * 3600e3).slice(0, 12)}.`} The further ahead a forecast looks, the less it is worth: the wind arrows show the forecast, the instruments show the truth.` : breeze ? 'Set breeze: the wind does not change, so there is no forecast to download.' : 'Relaxed realism: the forecast shown is exactly the wind you will get.';
+  $('fcget').disabled = !newer; $('fcget').style.opacity = newer ? 1 : 0.5;
+  $('fchl').textContent = nav.h ? `Chart shows ${utc(sim.t + nav.h * 3600e3)}, ${nav.h} h ahead` + (nav.h > 72 ? ': treat this far out as a guess.' : '.') : 'Chart shows the forecast for now. Drag to see the wind and tide to come.';
+  if (nav.tab === 'pol') polarDraw();
+  if (!nav.dirty && !(nav.tab === 'rt' && hud.n % 200 === 1)) return; nav.dirty = false;
+  if (nav.tab === 'rt') cmpTable();
+  if (nav.tab === 'log') $('logbox').innerHTML = logb.slice(-80).reverse().map(e => `<div><span>${utc(e.t).slice(0, 12)}</span> ${e.txt}</div>`).join('') || '<div>Nothing logged yet. A line is written every hour at sea.</div>';
+}
+document.querySelectorAll('#navtabs button').forEach(x => x.onclick = () => { nav.tab = x.dataset.t; document.querySelectorAll('#navtabs button').forEach(y => y.classList.toggle('on', y === x)); for (const k of ['wx', 'rt', 'pol', 'log']) $('nav-' + k).hidden = k !== nav.tab; nav.dirty = true; navHud(); });
+$('fch').oninput = e => { nav.h = +e.target.value; navHud(); }; $('fc0').onclick = () => { $('fch').value = 0; nav.h = 0; navHud(); };
+$('fcget').onclick = () => { fcGet(); navHud(); };
+$('planedit').onclick = () => { plan.edit = !plan.edit; if (plan.edit && !plan.seq.length) planReset(); planUi(); };
+$('planfrom').onclick = () => { planFrom(myRoute && myRoute.kind !== 'plan' ? myRoute : nav.fast || nav.safe); plan.edit = true; planUi(); };
+$('planclear').onclick = () => { planReset(); };
+view.touch = 'ontouchstart' in window;
+
+// ---------- Plotter (on deck) ----------
+// A small chart plotter in the Helm and Cockpit views: chart, track, the route in the autopilot, laylines to the next
+// waypoint, depth, and other boats within 12 nm (as AIS would show). Tap it to put a waypoint in; drag the yellow one to move it.
+// No forecast and no routing on deck: those are below.
+const plot = { on: false, m: null, z: 11, last: 0, drag: false };
+const dest = (p, b, nm) => ({ lat: p.lat + nm / 60 * Math.cos(b * D2R), lon: p.lon + nm / 60 * Math.sin(b * D2R) / Math.cos(p.lat * D2R) });
+function plotInit() {
+  const m = plot.m = L.map('plotmap', { keyboard: false, zoomControl: false, attributionControl: false, dragging: false, doubleClickZoom: false, scrollWheelZoom: false, touchZoom: false, zoomSnap: 0.5 }).setView([player.lat, player.lon], plot.z);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 17 }).addTo(m);
+  L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', { maxZoom: 17 }).addTo(m);
+  plot.track = L.polyline([], { color: '#e8590c', weight: 2.5 }).addTo(m);
+  plot.route = L.polyline([], { color: '#111', weight: 2, dashArray: '6 5' }).addTo(m);
+  plot.head = L.polyline([], { color: '#e8590c', weight: 1.5 }).addTo(m);
+  plot.lay = L.polyline([], { color: '#2f9e44', weight: 1.5, dashArray: '3 5' }).addTo(m);
+  plot.ais = L.layerGroup().addTo(m); plot.marks = L.layerGroup().addTo(m);
+  plot.boat = L.marker([player.lat, player.lon], { interactive: false, icon: L.divIcon({ className: '', html: '<div class="pboat">▲</div>', iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(m);
+  plot.wp = L.marker([0, 0], { draggable: true, icon: L.divIcon({ className: '', html: '<div class="pwp"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }) });
+  plot.wp.on('dragstart', () => plot.drag = true);
+  plot.wp.on('dragend', e => { plot.drag = false; const r = plotRoute(), l = e.target.getLatLng(); if (r) { r.pts[player.ri].lat = l.lat; r.pts[player.ri].lon = l.lng; logEv('Waypoint moved on the plotter.'); } });
+  m.on('click', e => {
+    const r = plotRoute(), q = { lat: e.latlng.lat, lon: e.latlng.lng };
+    if (r) { r.pts.splice(player.ri, 0, { lat: q.lat, lon: q.lon, t: r.pts[player.ri - 1].t, k: r.pts[player.ri].k }); logEv('Waypoint added on the plotter.'); }
+    else { setMode('hdg'); player.hdg = bearing(player, q); }
+    plot.last = 0;
+  });
+}
+// The route the plotter can edit: the one in the autopilot, while it is being followed.
+const plotRoute = () => player.mode === 'route' && myRoute && player.rt === myRoute && player.ri > 0 && player.ri < myRoute.pts.length ? myRoute : null;
+function plotShow(on) {
+  plot.on = on; $('plot').style.display = on ? 'flex' : 'none'; if (!on) return;
+  if (!plot.m) plotInit(); setTimeout(() => { plot.m.invalidateSize(); plot.last = 0; }, 50);
+}
+function plotTick(now) {
+  if (!plot.on || !plot.m || now - plot.last < 500) return; plot.last = now;
+  const b = player, m = plot.m, r = plotRoute(), act = myRoute || (realOn() ? null : ghostRoute);
+  m.setView([b.lat, b.lon], plot.z, { animate: false });
+  plot.boat.setLatLng([b.lat, b.lon]); const ic = plot.boat.getElement(); if (ic) ic.firstChild.style.transform = `rotate(${b.hdg}deg)`;
+  plot.track.setLatLngs(b.track.slice(-300).concat([[b.lat, b.lon]]));
+  plot.route.setLatLngs(act ? act.pts.slice(Math.max(0, (b.rt === act ? b.ri : 1) - 1)).map(q => [q.lat, q.lon]) : []);
+  const hp = dest(b, b.hdg, 60); plot.head.setLatLngs([[b.lat, b.lon], [hp.lat, hp.lon]]);
+  const tgt = r ? r.pts[b.ri] : race.marks[b.leg], dT = distNm(b, tgt), bT = bearing(b, tgt), ta = Math.abs(norm180(b.twd - bT)), q = vmgAngles(Math.max(4, b.tws));
+  const ang = ta < q.up + 8 ? q.up : ta > q.dn - 8 ? q.dn : 0, len = Math.min(40, dT * 1.3);
+  plot.lay.setLatLngs(ang && !b.done ? [-1, 1].map(s => { const e = dest(tgt, b.twd + s * ang + 180, len); return [[tgt.lat, tgt.lon], [e.lat, e.lon]]; }) : []);
+  if (r) { if (!plot.drag) plot.wp.setLatLng([tgt.lat, tgt.lon]); if (!m.hasLayer(plot.wp)) plot.wp.addTo(m); } else if (m.hasLayer(plot.wp)) plot.wp.remove();
+  plot.marks.clearLayers(); race.marks.slice(b.leg).forEach(k => L.circleMarker([k.lat, k.lon], { radius: 6, color: '#c2185b', weight: 2, fill: false, interactive: false }).addTo(plot.marks));
+  plot.ais.clearLayers(); for (const f of fleet) { const s = fleetState(f); if (!s.finished && distNm(b, s) < 12) L.circleMarker([s.lat, s.lon], { radius: 4, color: '#111', weight: 1, fillColor: CLS[f.cls].col, fillOpacity: 1, interactive: false }).addTo(plot.ais); }
+  let xte = '';
+  if (r) { const a = r.pts[b.ri - 1], cl = Math.cos(b.lat * D2R), lx = (tgt.lon - a.lon) * cl * 60, ly = (tgt.lat - a.lat) * 60, L2 = Math.hypot(lx, ly) || 1; xte = ` · off track ${Math.abs(((b.lon - a.lon) * cl * 60 * ly - (b.lat - a.lat) * 60 * lx) / L2).toFixed(1)}`; }
+  const d = depthAt(b.lat, b.lon);
+  $('plotbar').textContent = `${r ? 'WP' : tgt.name || 'Mark'} ${dT.toFixed(1)} nm ${deg(bT)}${xte} · depth ${d < 0 ? '–' : d >= 255 ? '255+' : d} m · wind ${deg(b.twd)} ${b.tws.toFixed(0)} kn${ang ? ' · laylines on' : ''}`;
+  $('plotbar').style.color = d >= 0 && d < 10 ? '#ff6b6b' : '';
+}
+$('p-in').onclick = () => { plot.z = Math.min(16, plot.z + 1); plot.last = 0; }; $('p-out').onclick = () => { plot.z = Math.max(5, plot.z - 1); plot.last = 0; };
+$('p-big').onclick = () => { $('plot').classList.toggle('big'); setTimeout(() => { plot.m && plot.m.invalidateSize(); plot.last = 0; }, 50); };
+$('p-skip').onclick = () => { const r = plotRoute(), b = player; if (r && b.ri < r.pts.length - 1 && r.pts[b.ri + 1].k + (r.leg0 || 0) <= b.leg) { b.ri++; plot.last = 0; } };
+
+// ---------- Welcome and feedback ----------
+$('ver').textContent = VERSION + '.';
+$('about').onclick = () => { $('welcome').style.display = 'flex'; if (sim.speed) setSpeed(0); };
+$('wclose').onclick = () => $('welcome').style.display = 'none';
+document.querySelectorAll('#welcome [data-go]').forEach(x => x.onclick = () => { $('welcome').style.display = 'none'; if (x.dataset.go !== 'first' && $('wxmode').value === 'past') $('wxmode').value = 'live'; setRace(x.dataset.go); });
+$('fbsend').onclick = async () => {
+  const note = $('fbtext').value.trim(), b = player;
+  const text = `Two-Handed feedback (${VERSION})\n\n${note || '(no note written)'}\n\n--\nRace: ${race.title} Weather: ${$('wxmode').selectedOptions[0].textContent.split(':')[0]}. Realism: ${realOn() ? 'full' : 'relaxed'}. Boat: ${rig.name}, crew of ${watch.size}.\nElapsed ${hms(sim.t - sim.start)}, sailed ${b.log.toFixed(0)} nm, ${b.nTack} tacks, ${b.nGybe} gybes${b.done ? ', finished' : ''}. View: ${viewMode}. Screen ${innerWidth}×${innerHeight}${view.touch ? ', touch' : ''}.`;
+  let ok = false;
+  try { if (navigator.share && view.touch) { await navigator.share({ text }); ok = true; } } catch (e) {}
+  if (!ok) try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  if (!ok) { $('fbtext').value = text; $('fbtext').select(); }
+  $('fbnote').textContent = ok ? 'Copied. Paste it into a message to whoever sent you the link. Thank you.' : 'Could not copy automatically: the full text is in the box above. Select it, copy it and send it on.';
+};
+
 // ---------- Loop ----------
 let last = performance.now();
 function frame(now) {
@@ -997,7 +1268,7 @@ function frame(now) {
   let simDt = real * sim.speed;
   const cap = sim.speed > 1800 ? 120 : 20;
   while (simDt > 0) { const d = Math.min(cap, simDt); stepAll(d); simDt -= d; }
-  draw(); hud();
+  draw(); hud(); plotTick(now);
   if (viewMode !== 'chart' && window.Deck && Deck.ready) {
     const b = player, hr = (new Date(sim.t).getUTCHours() + new Date(sim.t).getUTCMinutes() / 60 + b.lon / 15 + 24) % 24;
     let rv = null, near = null, nd = 1e9;
@@ -1013,12 +1284,12 @@ function frame(now) {
   }
   requestAnimationFrame(frame);
 }
-window.TH = { fastSpeed, speedTable, setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
+window.TH = { segClear, fc, fcGet, fcWindAt, nav, plan, planRoute, planAdd, realOn, get myRoute() { return myRoute; }, fastSpeed, speedTable, setMode, routeMe, get camp() { return camp; }, MODS, FLEET, RACES, setRace, polar, bestSpeed, distNm, get race() { return race; }, get fleet() { return fleet; }, setView, get rig() { return rig; }, get crew() { return crew; }, watch, crewState, get player() { return player; }, get sim() { return sim; }, get ghostRoute() { return ghostRoute; }, get myRoute() { return myRoute; }, WX, depthAt, stepAll, windAt, currentAt, routeVia, legsFrom, map };
 sim = { t: Date.now(), start: Date.now(), speed: 0 }; player = newBoat(); crew = newCrew(); buildCrewBox(); applyWatch();
 setTcc(); resize(); setFollow(true); say('Loading weather…');
 requestAnimationFrame(t => { last = t; frame(t); });
 let seen = true; try { seen = !!localStorage.getItem('th_seen'); localStorage.setItem('th_seen', '1'); } catch (e) {}
-setRace(seen ? race.id : 'first');
+setView('chart'); setRace(seen ? race.id : 'first'); if (!seen) $('welcome').style.display = 'flex';
 })();
 
 // Phone: the ▤ button swaps the control panel between small and large.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Two-Handed: Phase 0 prototype</title>
+<title>Two-Handed: offshore racing prototype</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   :root { --bg:#0b1a26; --panel:#10283a; --line:#1f4159; --ink:#e6f0f6; --dim:#8fa9ba; --acc:#ffb347; --sea:#0d2233; --land:#2c3b33; }
@@ -58,7 +58,7 @@
     #panel { width:100%; height:46%; flex:none; border-left:0; border-top:1px solid var(--line); display:flex; flex-direction:column; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling:touch; }
     #app.big #panel { height:74%; }
     #panel > section { flex:none; }
-    #s-coach{order:0} #s-title{order:1} #s-time{order:2} #s-steer{order:3} #s-inst{order:4} #s-sail{order:5} #s-route{order:6} #s-crew{order:7} #s-stand{order:8} #s-setup{order:9} #s-layers{order:10} #s-prep{order:11} #s-rating{order:12} #s-note{order:13}
+    #s-coach{order:0} #s-title{order:1} #s-time{order:2} #s-nav{order:2} #s-fb{order:12} #s-steer{order:3} #s-inst{order:4} #s-sail{order:5} #s-route{order:6} #s-crew{order:7} #s-stand{order:8} #s-setup{order:9} #s-layers{order:10} #s-prep{order:11} #s-rating{order:12} #s-note{order:13}
     #s-title .sub { margin-bottom:2px; } #s-time .lbl { margin-top:4px; }
     .grid { grid-template-columns:repeat(4,1fr); gap:5px; }
     .tile { padding:5px 6px; } .tile b { font-size:15px !important; white-space:nowrap; } .tile span { font-size:9px; }
@@ -74,7 +74,24 @@
     .leaflet-control-attribution { font-size:9px; white-space:nowrap; }
     #result div { margin:12px; }
     #prepreset { display:block; margin:6px 0 0 !important; }
+    #mapwrap #plot { left:8px; bottom:62px; width:60%; height:52%; } #mapwrap #plot.big { width:calc(100% - 16px); height:calc(100% - 120px); } #plotbtns span { display:none; }
+    #s-nav input[type=number] { width:64px; }
   }
+  #plot { position:absolute; left:10px; bottom:62px; width:340px; height:270px; z-index:490; display:none; flex-direction:column; background:#06121b; border:2px solid #2b3d4a; border-radius:8px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.5); }
+  #plot.big { width:min(720px,calc(100% - 20px)); height:calc(100% - 130px); }
+  #plotmap { flex:1; min-height:0; background:#aad3df; cursor:crosshair; }
+  #plotbar { font-size:11px; padding:4px 6px; color:#9fe8a0; font-variant-numeric:tabular-nums; background:#06121b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #plotbtns { display:flex; gap:4px; padding:0 4px 4px; background:#06121b; } #plotbtns button { padding:4px 6px; font-size:11px; min-height:0; }
+  .pboat { color:#ff922b; font-size:20px; line-height:20px; text-align:center; text-shadow:0 0 2px #000; } .pwp { width:14px; height:14px; border-radius:50%; background:#ffd43b; border:2px solid #111; }
+  .wp { width:16px; height:16px; border-radius:50%; background:#1c7ed6; border:2px solid #fff; box-shadow:0 0 3px #000; }
+  #welcome { position:fixed; inset:0; background:rgba(5,12,18,.86); display:none; align-items:flex-start; justify-content:center; z-index:2000; overflow:auto; }
+  #welcome > div { background:var(--panel); border:1px solid var(--acc); border-radius:10px; padding:18px 22px; max-width:520px; margin:auto 12px; font-size:13px; line-height:1.45; }
+  #welcome h2 { margin:0 0 6px; } #welcome button { display:block; width:100%; margin-top:8px; text-align:left; } #welcome ul { margin:6px 0; padding-left:18px; }
+  #navtabs button { padding:6px 4px; } #s-nav input[type=number] { width:58px; } #s-nav input[type=range] { accent-color:var(--acc); }
+  #cmp { width:100%; border-collapse:collapse; font-size:11px; margin:6px 0; } #cmp th { text-align:left; color:var(--dim); font-weight:normal; padding:2px 3px; } #cmp td { padding:3px; border-top:1px solid var(--line); } #cmp button { padding:3px 6px; min-height:0; min-width:0; font-size:11px; } #cmp tr.on td { background:#1e3f57; }
+  #planlist { font-size:11px; color:var(--dim); margin-bottom:6px; } #planlist button { padding:1px 6px; min-height:0; min-width:0; flex:none; margin-left:6px; }
+  #logbox { font-size:11px; max-height:260px; overflow-y:auto; font-variant-numeric:tabular-nums; } #logbox div { border-top:1px solid var(--line); padding:3px 0; } #logbox span { color:var(--dim); }
+  #fbtext { width:100%; min-height:64px; background:#0c2030; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
   .mod { display:block; font-size:11px; margin:4px 0; cursor:pointer; } .mod span { color:var(--dim); }
 </style>
 </head>
@@ -85,13 +102,24 @@
     <div id="status">Loading game files (about 6 MB, slower on mobile data)…</div>
     <div id="msg"></div>
     <div id="zoom"><button id="follow" title="Follow boat">◎</button><button id="whole" title="Whole course">⤢</button><button id="pt" title="Bigger or smaller control panel">▤</button></div>
-    <div id="views"><button data-v="chart" class="on">Chart</button><button data-v="helm">Helm</button><button data-v="cockpit">Cockpit</button><button data-v="bow">Bow</button><button data-v="outside">Outside</button><button id="snd">Sound</button></div>
+    <div id="views"><button data-v="chart" class="on" title="The navigation station: laptop, forecasts and routing">Below</button><button data-v="helm">Helm</button><button data-v="cockpit">Cockpit</button><button data-v="bow">Bow</button><button data-v="outside">Outside</button><button id="snd">Sound</button></div>
     <div id="legend">Wind kt <i style="background:#5f8fb0"></i>&lt;6 <i style="background:#1f9d55"></i>6–12 <i style="background:#c9a400"></i>12–18 <i style="background:#e67700"></i>18–25 <i style="background:#d7263d"></i>25+ &nbsp;·&nbsp; <i style="background:#0077b6"></i>tide &nbsp;·&nbsp; <i style="background:#555"></i>best route</div>
+    <div id="plot"><div id="plotmap"></div><div id="plotbar">Plotter</div><div id="plotbtns"><button id="p-in">+</button><button id="p-out">−</button><button id="p-skip" title="Skip to the next waypoint">Next WP</button><button id="p-big">Size</button><span style="flex:3;font-size:9px;color:#6b8799;align-self:center;text-align:right">© OpenStreetMap, OpenSeaMap</span></div></div>
+    <div id="welcome"><div>
+      <h2>Two-Handed</h2>
+      <div>An offshore racing simulator for short-handed crews, on real charts with real wind and tide. You are the skipper and the navigator: route the boat below at the laptop, sail her on deck, and manage two tired people. <b>This is an early prototype for testing.</b></div>
+      <button data-go="first"><b>Guided first sail</b> · 10 minutes with a coach, steady breeze. Start here.</button>
+      <button data-go="training"><b>Solent training race</b> · 16 nm on today's wind and tide.</button>
+      <button data-go="fastnet"><b>The offshore race</b> · Cowes, Fastnet Rock, Cherbourg against a fleet. Several days at sea, minutes to play at high speed.</button>
+      <div class="sub" style="margin-top:10px"><b>What is real:</b> the chart and depths, the live forecast or the wind of a past race, tidal streams in the Channel, boat speeds from public rating certificates, and a forecast that is wrong in the way forecasts are.<br><b>What is not yet:</b> reefing and sail damage, electrical power, tide in past races, other boats' tactics, and a convincing 3D cockpit. Not for navigation.</div>
+      <div class="sub">Nothing about you is collected. Progress is saved only in this browser. <span id="ver"></span></div>
+      <button id="wclose" style="text-align:center">Close</button>
+    </div></div>
     <div id="result"><div><h2>Finished</h2><p id="resulttext"></p><button id="again">Race again</button></div></div>
   </div>
   <div id="panel">
     <section id="s-title">
-    <h1>TWO-HANDED · Phase 0</h1>
+    <h1>TWO-HANDED · prototype <button id="about" style="float:right;flex:none;padding:2px 8px;min-height:0;font-size:11px">About</button></h1>
     <div class="sub"><span id="i-course"></span> <span id="clock"></span></div>
     </section>
     <section id="s-coach" style="display:none">
@@ -101,6 +129,7 @@
     <div class="row"><span>Race</span><select id="race" style="flex:1"><option value="first">First sail: guided, set breeze (start here)</option><option value="training">Training: Solent triangle (skills build faster)</option><option value="fastnet" selected>Cowes – Fastnet Rock – Cherbourg (crewed, two-handed, solo)</option><option value="rhum">Transatlantic solo, Saint-Malo to Guadeloupe</option><option value="tjv">Transatlantic two-handed, Le Havre to Martinique</option><option value="rbi">Round Britain and Ireland (crewed, two-handed)</option></select></div>
     <div class="row"><span>Weather</span><select id="wxmode" style="flex:1"><option value="live" selected>Live forecast</option><option value="past" hidden disabled>Past race</option><option value="set">Set breeze: steady 12 kn south-westerly, no tide</option><option value="w20">Set breeze: fresh 20 kn westerly, no tide</option><option value="e8">Set breeze: light 8 kn easterly, no tide</option><option value="n15">Set breeze: steady 15 kn northerly, no tide</option></select></div>
     <div class="row"><span>Start</span><select id="startoff" style="flex:1"><option value="0" selected>Now</option><option value="24">In 1 day</option><option value="48">In 2 days</option><option value="72">In 3 days</option></select></div>
+    <div class="row"><span>Realism</span><select id="real" style="flex:1"><option value="full" selected>Full: imperfect forecasts, time below costs you</option><option value="relaxed">Relaxed: perfect forecast, best route shown</option></select></div>
     <div class="row"><span>Boat</span><select id="boat" style="flex:1"></select></div>
     <div class="sub" id="i-pol"></div>
     </section>
@@ -160,10 +189,26 @@
     <div class="row"><button id="tack">Tack / gybe</button></div>
     <div class="sub">Or <span class="desk">click</span><span class="phone">tap</span> the chart to steer at that point.<span class="desk"> Keys: ← → (Shift for 10°), T tack, Space pause.</span></div>
     </section>
-    <section id="s-route">
-    <div class="lbl">Routing</div>
-    <div class="row"><button id="routeme">Route me from here</button></div>
-    <div class="sub">Works out the fastest course from your position on the current forecast, using wind, tide and depth.</div>
+    <section id="s-nav">
+    <div class="lbl">Navigation station (laptop)</div>
+    <div class="sub" id="navcost"></div>
+    <div class="row" id="navtabs"><button data-t="wx" class="on">Weather</button><button data-t="rt">Route</button><button data-t="pol">Polars</button><button data-t="log">Log</button></div>
+    <div id="nav-wx">
+      <div class="sub" id="fcinfo"></div>
+      <div class="row"><button id="fcget">Download the latest forecast</button></div>
+      <div class="row"><span>Look ahead</span><input id="fch" type="range" min="0" max="120" step="1" value="0" style="flex:1;min-width:0"><button id="fc0" style="flex:none">Now</button></div>
+      <div class="sub" id="fchl"></div>
+    </div>
+    <div id="nav-rt" hidden>
+      <div class="row"><button id="routeme">Route: fastest</button><button id="routesafe">Route: within limits</button></div>
+      <div class="row"><span>Max wind</span><input id="lw" type="number" value="28" min="8" max="60"><span>kn · waves</span><input id="lh" type="number" value="4" min="0.5" max="12" step="0.5"><span>m · depth</span><input id="ld" type="number" value="8" min="3" max="50"><span>m</span></div>
+      <div class="row"><button id="planedit">Edit my own route</button><button id="planfrom" title="Start from the route being sailed, reduced to a few waypoints">Copy from router</button><button id="planclear">Clear</button></div>
+      <div id="planlist"></div>
+      <table id="cmp"></table>
+      <div class="sub">The router uses the forecast you have, the tide and the depths. It ignores time lost in manoeuvres. <b>Sail it</b> sends a route to the autopilot: press <b>Follow route</b> under Steering if it is not already on.</div>
+    </div>
+    <div id="nav-pol" hidden><canvas id="polcv" width="560" height="560" style="width:100%;max-width:300px;display:block;margin:0 auto"></canvas><div class="sub" id="polt"></div></div>
+    <div id="nav-log" hidden><div id="logbox"></div></div>
     </section>
     <section id="s-sail">
     <div class="lbl">Sail</div>
@@ -187,6 +232,12 @@
     <section id="s-rating">
     <div class="lbl">Rating</div>
     <div class="row"><span>TCC</span><input id="tcc" type="number" step="0.001" value="1.025"><button id="restart">Restart race</button></div>
+    </section>
+    <section id="s-fb">
+    <div class="lbl">Feedback</div>
+    <textarea id="fbtext" placeholder="What worked, what confused you, what felt wrong or unlike the real thing?"></textarea>
+    <div class="row" style="margin-top:6px"><button id="fbsend">Copy my feedback to send</button></div>
+    <div class="sub" id="fbnote">This copies your note with the race, boat and screen size, for you to paste into a message to whoever sent you the link. Nothing is sent automatically.</div>
     </section>
     <section id="s-note">
     <div class="note">Prototype, not for navigation. Chart: OpenStreetMap, OpenSeaMap sea marks and EMODnet depths. You go aground in under 3 m of charted depth (about 400 m cells in the Channel and Celtic Sea, about 1 nm cells from NOAA ETOPO1 around the rest of Britain and Ireland and about 3 nm across the Atlantic, no tide height yet). The past-race wind is the ERA5 reanalysis (ECMWF, Copernicus Climate Change Service) through Open-Meteo's archive, free tier, not for commercial use; past races have no waves or tide. Live wind is the NOAA GFS forecast and waves are the WaveWatch III model, both from the PacIOOS data server (free to use and redistribute), on a half-degree grid in the Channel, one degree round Britain and Ireland and two degrees (about 120 nm) on the ocean races. The wind forecast runs for about 7 days and waves for about 6; after that the last forecast is held, so most of an ocean crossing is not real weather. Tidal streams and currents still come from Open-Meteo (free tier, not for commercial use): round Britain and Ireland on a half-degree grid (quarter-degree in the Channel) for 7 days, then coarser to day 10, then none. The Pentland Firth has its own finer grid, but other narrow tidal gates are understated. Crew skill gains and every boat modification, with its speed and rating effect, are first guesses for the prototype, not measured data or IRC rules. Polars for the Sun Fasts, JPKs and Figaro 3 are the median of public ORC rating certificates for each design (fully crewed, measured boats; above 24 knots they are extrapolated). They are not builder or class polars, and the terms for commercial use are not checked. The Class40 polar is the same kind of ORC median, across several generations of the class. The IMOCA polar is an illustrative placeholder, and so are the Ocean Fifty and Ultim trimarans, which are AI-only with no 3D model. Classes follow each race in outline only: entry rules, real fleet sizes and the different course lengths some classes sail are not modelled, and the open monohull class on the transatlantic races is there so the small boats can sail them. Length, beam, draft, displacement and sail areas for those designs are medians from the same certificates; mast heights, freeboard and hull shapes are still approximate, and the 3D boats are stylised shapes, not surveyed models. TCCs are placeholders. The grey boat sails the best route computed at the start; the router ignores time lost in manoeuvres and traffic separation zones. Crew energy rates are first guesses, not physiology. AI boats sail the best route for their design, slowed by a fixed skill factor per class in place of a real crew model. The grey boat is the unslowed best route for your own boat. No food, seasickness or damage yet.</div>
